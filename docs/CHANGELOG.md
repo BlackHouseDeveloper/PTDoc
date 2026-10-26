@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Client review Plan 16
+
+- Added empty clinician/time slots that open a prefilled appointment, with clinic-time validation and PT/PTA assignee enforcement.
+
 ### Changed - Patient registration and authorization history
 
 - Add Patient no longer asks for an authorization number or requirement decision. The chart’s insurance workflow shows saved authorization details without a requirement selector. Unrelated edits preserve the original requirement value and legacy payer fields.
