@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Client review Plan 18
+
+- Added same-clinic PT-to-PTA and PTA-to-PT collaboration/reassignment for all saved note states, with atomic idempotent in-app notifications and explicit responsible-clinician tracking. Existing edit permissions, PT final-signing/co-sign rules and signed clinical evidence remain unchanged. Added provider migrations, concurrency/tenancy tests and an accessible shared workspace dialog. Fixed the reproduced zero-height notification list so recipients can open handoff links.
+
 ### Changed - Client review Plan 16
 
 - Appointment details display the saved end instant in clinic time across both daylight-saving transitions. Schedule cards use the span on the clinic clock while the visit duration continues to show elapsed minutes.
