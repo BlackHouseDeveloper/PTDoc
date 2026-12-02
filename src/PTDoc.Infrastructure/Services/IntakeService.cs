@@ -500,12 +500,8 @@ public sealed class IntakeService : IIntakeService
             throw new InvalidOperationException(IntakeDomainProjection.StalePolicySourceMessage);
         }
 
-        if (IntakeEncounterRules.IsShort(intake))
-        {
-            var errors = canonicalState.VisitQuestionnaire!.Validate(
-                IntakeQuestionnaireDefinitions.NoteTypeFor(intake.QuestionnaireDefinitionId)!.Value, submitting: true);
-            if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
-        }
+        if (IntakeEncounterRules.ValidateSubmission(intake, canonicalState) is { } submissionProblem)
+            throw new InvalidOperationException(submissionProblem);
 
         var nowUtc = DateTime.UtcNow;
         var submittedAtUtc = intake.SubmittedAt ?? nowUtc;

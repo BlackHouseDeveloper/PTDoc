@@ -845,6 +845,97 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Submit_NegativePolicyVisitLimitLeavesDraftUnlockedAndChartUnchanged(bool standalone)
+    {
+        using var staff = _factory.CreateClientWithRole(Roles.PT);
+        var (patient, intake) = await CreateReviewFixtureAsync(staff);
+        using var anonymous = _factory.CreateUnauthenticatedClient();
+        var client = standalone ? anonymous : staff;
+        if (standalone) anonymous.DefaultRequestHeaders.Add(IntakeAccessHeaders.AccessToken,
+            await CreateAccessTokenAsync(staff, anonymous, intake.Id, patient.Email!));
+        var path = standalone ? $"/api/v1/intake/access/{intake.Id}" : $"/api/v1/intake/{intake.Id}";
+        var draft = JsonSerializer.Deserialize<IntakeResponseDraft>(intake.ResponseJson, ReviewJson)!;
+        draft.TotalVisitLimit = "-0.5";
+        draft.FullName = "Edited Name";
+        using var update = await client.PutAsJsonAsync(path, new UpdateIntakeRequest
+        {
+            ResponseJson = IntakeDraftPersistence.SerializePersistenceJson(draft),
+            Consents = ReviewConsents
+        });
+        Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+        var saved = (await update.Content.ReadFromJsonAsync<IntakeResponse>())!;
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var before = await db.Patients.AsNoTracking().SingleAsync(p => p.Id == patient.Id);
+        using var rejected = await client.PostAsync(path + "/submit", null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        Assert.Contains("visit limit must be zero or greater", await rejected.Content.ReadAsStringAsync());
+        var form = await db.IntakeForms.AsNoTracking().SingleAsync(f => f.Id == intake.Id);
+        Assert.False(form.IsLocked);
+        Assert.Null(form.SubmittedAt);
+        Assert.Equal(saved.ResponseJson, form.ResponseJson);
+        Assert.Equal(saved.LastModifiedUtc, form.LastModifiedUtc);
+        var after = await db.Patients.AsNoTracking().SingleAsync(p => p.Id == patient.Id);
+        Assert.Equal(before.FirstName, after.FirstName);
+        Assert.Equal(before.PayerInfoJson, after.PayerInfoJson);
+        Assert.Equal(before.LastModifiedUtc, after.LastModifiedUtc);
+        var policy = await db.PatientInsurancePolicies.AsNoTracking().SingleAsync(p => p.Id == draft.PrefilledPrimaryPolicyId);
+        Assert.Null(policy.TotalVisitLimit);
+        Assert.Equal(draft.PrefilledPrimaryPolicyModifiedUtc, policy.LastModifiedUtc);
+        Assert.False(await db.AuditLogs.AnyAsync(log => log.EntityId == intake.Id && log.EventType == "IntakeSubmitted"));
+    }
+
+    [Fact]
+    public async Task LegacyAuthorizationWithoutPreviousReference_PreservesSoleHistoricalReferral()
+    {
+        using var staff = _factory.CreateClientWithRole(Roles.PT);
+        var (patient, _) = await CreateReviewFixtureAsync(staff);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var policy = await db.PatientInsurancePolicies.AsNoTracking().SingleAsync(p => p.PatientId == patient.Id && p.CoveragePriority == InsuranceCoveragePriority.Primary);
+        var referral = new PatientInsuranceAuthorization
+        {
+            PatientInsurancePolicyId = policy.Id,
+            PatientId = patient.Id,
+            ClinicId = policy.ClinicId,
+            AuthorizationType = InsuranceAuthorizationType.Referral,
+            ReferenceNumber = "OLD-REF",
+            Status = InsuranceAuthorizationStatus.Expired,
+            UsedUnits = 4m,
+            LastModifiedUtc = policy.LastModifiedUtc
+        };
+        db.PatientInsuranceAuthorizations.Add(referral);
+        await db.SaveChangesAsync();
+        var before = await db.Patients.AsNoTracking().SingleAsync(p => p.Id == patient.Id);
+        var payer = JsonSerializer.Deserialize<Dictionary<string, string>>(before.PayerInfoJson)!;
+        payer["authorizationNumber"] = "NEW-AUTH";
+        payer["insuranceCompanyName"] = "Edited carrier";
+        using var rejected = await staff.PutAsJsonAsync($"/api/v1/patients/{patient.Id}", new UpdatePatientRequest
+        {
+            ExpectedLastModifiedUtc = before.LastModifiedUtc,
+            PayerInfoJson = JsonSerializer.Serialize(payer)
+        });
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        Assert.Contains("policy editor", await rejected.Content.ReadAsStringAsync());
+        var stored = await db.PatientInsuranceAuthorizations.AsNoTracking().SingleAsync(a => a.PatientInsurancePolicyId == policy.Id);
+        Assert.Equal(referral.Id, stored.Id);
+        Assert.Equal("OLD-REF", stored.ReferenceNumber);
+        Assert.Equal(InsuranceAuthorizationType.Referral, stored.AuthorizationType);
+        Assert.Equal(InsuranceAuthorizationStatus.Expired, stored.Status);
+        Assert.Equal(4m, stored.UsedUnits);
+        Assert.Equal(referral.LastModifiedUtc, stored.LastModifiedUtc);
+        var after = await db.Patients.AsNoTracking().SingleAsync(p => p.Id == patient.Id);
+        Assert.Equal(before.PayerInfoJson, after.PayerInfoJson);
+        Assert.Equal(before.LastModifiedUtc, after.LastModifiedUtc);
+        var afterPolicy = await db.PatientInsurancePolicies.AsNoTracking().SingleAsync(p => p.Id == policy.Id);
+        Assert.Equal(policy.CarrierDisplayName, afterPolicy.CarrierDisplayName);
+        Assert.Equal(policy.LastModifiedUtc, afterPolicy.LastModifiedUtc);
+    }
+
+    [Theory]
+    [InlineData(0)]
     [InlineData(30)]
     [InlineData(null)]
     public async Task UseCurrentPrimary_ReplacesStaleLimitBeforeSubmittingSamePolicy(int? currentLimit)

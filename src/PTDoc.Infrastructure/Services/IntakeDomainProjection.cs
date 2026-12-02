@@ -193,7 +193,8 @@ public static class IntakeDomainProjection
         var reference = GetJson(previous, "authorizationNumber");
         var rows = await db.PatientInsuranceAuthorizations.Where(a => a.PatientInsurancePolicyId == policy.Id && a.PatientId == patient.Id
             && a.ClinicId == patient.ClinicId && !a.IsArchived && (reference == null || a.ReferenceNumber == reference)).ToListAsync(ct);
-        if (rows.Count > 1 || (reference is not null && rows.Count == 0))
+        // Without a previous reference, even a sole child might belong to a different referral.
+        if (rows.Count != (reference is null ? 0 : 1))
             throw new InvalidOperationException("Select the specific authorization or referral in the policy editor to correct this entry.");
         var row = rows.SingleOrDefault();
         if (row is null)
@@ -241,13 +242,22 @@ public static class IntakeDomainProjection
         await UpsertCoreAsync(db, patient, draft, userId, ct, requireAcceptedSource: true);
     }
 
+    internal static string? ValidateVisitLimit(IntakeResponseDraft draft, out decimal? limit)
+    {
+        limit = draft.OmitPrimaryPolicy ? null : ParseDecimal(draft.TotalVisitLimit);
+        return limit < 0 ? "The policy visit limit must be zero or greater." : null;
+    }
+
     private static async Task UpsertCoreAsync(ApplicationDbContext db, Patient patient, IntakeResponseDraft draft, Guid userId, CancellationToken ct, bool requireAcceptedSource)
     {
+        if (ValidateVisitLimit(draft, out var limit) is { } error)
+            throw new InvalidOperationException(error);
+
         await UpsertProviderAsync(db, patient, draft.PrimaryDoctorName, draft.PrimaryDoctorPhone, null, PatientProviderRole.PrimaryCare, userId, ct);
         await UpsertProviderAsync(db, patient, draft.ReferringDoctorName, draft.ReferringDoctorPhone, draft.ReferringDoctorNpi, PatientProviderRole.Referring, userId, ct);
         if (!draft.OmitPrimaryPolicy) await UpsertPolicyAsync(db, patient, InsuranceCoveragePriority.Primary, draft.InsuranceCompanyName, draft.MemberOrPolicyNumber, draft.GroupNumber, draft.PayerType, draft.AdjusterName, draft.AdjusterPhone, draft.AdjusterEmail, draft.AdjusterFax, userId, ct,
             draft.PrefilledPrimaryPolicyId, draft.PrefilledPrimaryPolicyModifiedUtc, requireAcceptedSource);
-        if (!draft.OmitPrimaryPolicy && ParseDecimal(draft.TotalVisitLimit) is { } limit)
+        if (limit.HasValue)
         {
             var primary = db.PatientInsurancePolicies.Local.SingleOrDefault(p => p.PatientId == patient.Id && p.ClinicId == patient.ClinicId
                 && p.CoveragePriority == InsuranceCoveragePriority.Primary && !p.IsArchived && p.Status == InsurancePolicyStatus.Active);

@@ -46,6 +46,17 @@ The access-bypass report remains invalid and both migration reports remain outda
 
 The detailed results below apply to the November 24 commit. The repository owner confirmed that the local build and tests passed for the five November 25 fixes before publication.
 
+### November 25 review of `7ce2e07f`
+
+The review inventory contained 13 inline threads, including one open thread and 12 resolved threads. GitHub marked six resolved threads outdated. All 18 links in the three Copilot issue lists repeat inline findings. The latest review also contains one separate finding under **Previously missed**. There were no minimized comments, additional suppressed findings in the retrieved reviews, or PR conversation comments. [Latest review](https://github.com/BlackHouseDeveloper/PTDoc/pull/169#pullrequestreview-6063279719)
+
+| Finding | Classification on this head | Change and evidence |
+| --- | --- | --- |
+| [Negative limit during intake submission](https://github.com/BlackHouseDeveloper/PTDoc/pull/169#discussion_r4699491507) | Valid | A current policy version allowed a negative decimal through full intake submission. Signed-in and standalone submissions now return HTTP 422 before locking. The native service and direct projection use the same rule. Regression coverage checks draft, chart, policy and audit state, a corrected zero limit, and read access to a historical evaluation. |
+| [Previously missed — sole historical referral](https://github.com/BlackHouseDeveloper/PTDoc/pull/169#pullrequestreview-6063279719) | Valid, summary only | The flat compatibility form had no previous reference to identify the policy’s sole child. Its patient update now returns HTTP 409 and directs staff to the policy editor. The regression checks the referral ID, reference, type, status, usage and version, plus the original patient JSON and carrier. An empty policy can still receive its first child, and a unique matching previous reference can still be edited. |
+
+Of the 12 earlier findings documented above, the access-bypass report remains invalid. The two provider migration reports and the nine previously fixed findings are outdated on this head. Commits `4bd8f872` and `7ce2e07f` contain the nine fixes. The earlier history-match fix checks edits to entries in the JSON history array. The new conflict check covers a flat legacy form with an absent previous number. Only the negative-limit finding has an open inline thread.
+
 ## Dependencies, blockers and owners
 
 No unresolved implementation prerequisite for the bounded changes; remaining acceptance work is listed below.

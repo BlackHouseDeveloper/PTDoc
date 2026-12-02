@@ -748,6 +748,46 @@ public sealed class IntakeServiceTests : IDisposable
         Assert.Equal(draft.PrefilledPrimaryPolicyModifiedUtc, submitted.PrefilledPrimaryPolicyModifiedUtc);
     }
 
+    [Fact]
+    public async Task Submit_NegativeVisitLimitRejectsBeforeTrackingChangesAndAllowsCorrection()
+    {
+        var patient = CreatePatient("Original", "Patient");
+        var policy = new PatientInsurancePolicy
+        {
+            PatientId = patient.Id,
+            ClinicId = _clinicId,
+            CoveragePriority = InsuranceCoveragePriority.Primary,
+            CarrierDisplayName = "Saved carrier",
+            TotalVisitLimit = 12,
+            LastModifiedUtc = patient.LastModifiedUtc
+        };
+        _context.Patients.Add(patient);
+        _context.PatientInsurancePolicies.Add(policy);
+        await _context.SaveChangesAsync();
+        var draft = (await _service.EnsureDraftAsync(patient.Id)).Draft!;
+        draft.TotalVisitLimit = "-1";
+        draft.FullName = "Edited Name";
+        draft.ReferringDoctorName = "New provider";
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.SubmitAsync(draft));
+        Assert.Contains("visit limit must be zero or greater", error.Message);
+        var intake = await _context.IntakeForms.SingleAsync();
+        Assert.False(intake.IsLocked);
+        Assert.Null(intake.SubmittedAt);
+        Assert.Equal(12m, policy.TotalVisitLimit);
+        Assert.False(_context.ChangeTracker.HasChanges());
+
+        var projectionError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            IntakeDomainProjection.UpsertAsync(_context, patient, draft, _userId, default));
+        Assert.Equal(error.Message, projectionError.Message);
+        Assert.False(_context.ChangeTracker.HasChanges());
+
+        draft.TotalVisitLimit = "0";
+        await _service.SubmitAsync(draft);
+        Assert.True(intake.IsLocked);
+        Assert.Equal(0m, (await _context.PatientInsurancePolicies.AsNoTracking().SingleAsync()).TotalVisitLimit);
+    }
+
     [Theory]
     [InlineData(false, "replaced")]
     [InlineData(true, "replaced")]

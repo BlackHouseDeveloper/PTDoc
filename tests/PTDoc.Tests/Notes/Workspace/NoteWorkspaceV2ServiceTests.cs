@@ -269,7 +269,8 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
             EncounterNoteId = note.Id,
             EncounterIsReEvaluation = true,
             QuestionnaireDefinitionId = IntakeQuestionnaireDefinitions.EvaluationFullV1,
-            ResponseJson = """{"intakeFlowVersion":2,"medicalHistoryNotes":"Matching visit history"}""",
+            // Already submitted evaluations can predate validation of insurance visit limits.
+            ResponseJson = """{"intakeFlowVersion":2,"medicalHistoryNotes":"Matching visit history","totalVisitLimit":"-1"}""",
             IsLocked = false
         };
         _context.IntakeForms.Add(intake);
