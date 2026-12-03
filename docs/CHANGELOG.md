@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Editing older payer forms preserves corrected secondary member numbers and keeps the selected payer type consistent across saved fields. Coverage dates and coinsurance are validated before a policy update is saved. Accepting the current primary policy during intake refreshes its visit limit, including a cleared limit.
 - Submitting a negative policy visit limit leaves the intake editable so the patient or staff member can correct it. When an older payer form has no previous authorization number and the policy already has a referral or authorization, staff are directed to the policy editor to select the intended entry. The existing referral and its usage are preserved.
 - Regression coverage checks that a legacy chart update with a known prior authorization number records usage on the original authorization and saves a separate referral.
+- Creating a primary or secondary policy from an older chart preserves its existing coverage details for intake prefill. Editing one authorization date now checks the other date on the saved authorization. A reversed range leaves the chart and authorization unchanged.
 
 ### Fixed - MAUI navigation to shared pages
 

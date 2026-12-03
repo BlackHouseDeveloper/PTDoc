@@ -95,8 +95,8 @@ public static class IntakeDomainProjection
         await UpsertProviderAsync(db, patient, referringProviderName ?? fields.GetValueOrDefault("referringDoctorName"),
             fields.GetValueOrDefault("referringDoctorPhone"), referringProviderNpi ?? fields.GetValueOrDefault("referringDoctorNpi"), PatientProviderRole.Referring, userId, ct);
 
-        var primary = await PatchLegacyPolicyAsync(db, patient, fields, InsuranceCoveragePriority.Primary, userId, ct, submitted);
-        await PatchLegacyPolicyAsync(db, patient, fields, InsuranceCoveragePriority.Secondary, userId, ct);
+        var primary = await PatchLegacyPolicyAsync(db, patient, fields, submitted, InsuranceCoveragePriority.Primary, userId, ct);
+        await PatchLegacyPolicyAsync(db, patient, fields, submitted, InsuranceCoveragePriority.Secondary, userId, ct);
         if (primary is not null)
             await PatchLegacyAuthorizationAsync(db, patient, primary, fields, before.RootElement, userId, ct);
         if (previousPayerInfoJson is null) await UpsertAuthorizationHistoryAsync(db, patient, payerInfoJson, userId, ct);
@@ -104,34 +104,39 @@ public static class IntakeDomainProjection
     }
 
     private static async Task<PatientInsurancePolicy?> PatchLegacyPolicyAsync(ApplicationDbContext db, Patient patient,
-        Dictionary<string, string?> fields, InsuranceCoveragePriority priority, Guid userId, CancellationToken ct,
-        IReadOnlyDictionary<string, string?>? primarySnapshot = null)
+        IReadOnlyDictionary<string, string?> changes, IReadOnlyDictionary<string, string?> submitted,
+        InsuranceCoveragePriority priority, Guid userId, CancellationToken ct)
     {
         var policy = await db.PatientInsurancePolicies.SingleOrDefaultAsync(p => p.PatientId == patient.Id && p.ClinicId == patient.ClinicId
             && p.CoveragePriority == priority && !p.IsArchived && p.Status == InsurancePolicyStatus.Active, ct);
-        if (primarySnapshot is not null)
+        var primary = priority == InsuranceCoveragePriority.Primary;
+        var prefix = primary ? "" : "secondary";
+        var memberKey = prefix + "memberIdPolicyNumber";
+        var memberAlias = prefix + "memberOrPolicyNumber";
+        var createPolicy = policy is null && (changes.GetValueOrDefault(prefix + "insuranceCompanyName") is not null
+            || changes.GetValueOrDefault(memberKey) is not null
+            || changes.GetValueOrDefault(memberAlias) is not null
+            || changes.GetValueOrDefault(prefix + "groupNumber") is not null
+            || (primary && ParsePayerType(submitted.GetValueOrDefault("payerType") ?? "") == InsurancePayerType.SelfPay));
+        // A new row needs the full coverage snapshot. An existing row may have newer corrections.
+        var fields = createPolicy ? submitted : changes;
+        if (primary)
         {
             if (fields.TryGetValue("coinsurancePercent", out var coinsurance) && LegacyAmount(coinsurance) > 100)
                 throw new ArgumentException("Coinsurance percent must be between 0 and 100.");
             if (fields.ContainsKey("effectiveStartDate") || fields.ContainsKey("effectiveEndDate"))
             {
                 var start = policy is null || fields.ContainsKey("effectiveStartDate")
-                    ? LegacyDate(primarySnapshot.GetValueOrDefault("effectiveStartDate")) : policy.EffectiveStartDate;
+                    ? LegacyDate(submitted.GetValueOrDefault("effectiveStartDate")) : policy.EffectiveStartDate;
                 var end = policy is null || fields.ContainsKey("effectiveEndDate")
-                    ? LegacyDate(primarySnapshot.GetValueOrDefault("effectiveEndDate")) : policy.EffectiveEndDate;
+                    ? LegacyDate(submitted.GetValueOrDefault("effectiveEndDate")) : policy.EffectiveEndDate;
                 if (start > end) throw new ArgumentException("Policy effective start date must not be after the end date.");
             }
         }
-        var prefix = priority == InsuranceCoveragePriority.Secondary ? "secondary" : "";
         if (policy is null)
         {
-            var payerTypeOnCreate = primarySnapshot?.GetValueOrDefault("payerType");
-            if (fields.GetValueOrDefault(prefix + "insuranceCompanyName") is null && fields.GetValueOrDefault(prefix + "memberOrPolicyNumber") is null
-                && fields.GetValueOrDefault(prefix + "memberIdPolicyNumber") is null && fields.GetValueOrDefault(prefix + "groupNumber") is null
-                && ParsePayerType(payerTypeOnCreate ?? "") != InsurancePayerType.SelfPay)
-                return null;
+            if (!createPolicy) return null;
             policy = new() { PatientId = patient.Id, ClinicId = patient.ClinicId, CoveragePriority = priority, Status = InsurancePolicyStatus.Active };
-            if (payerTypeOnCreate is not null) fields["payerType"] = payerTypeOnCreate;
             db.PatientInsurancePolicies.Add(policy);
         }
         bool touched = false;
@@ -146,10 +151,15 @@ public static class IntakeDomainProjection
             policy.CarrierDisplayName = v;
             policy.CarrierKey = v is null ? null : string.Join('-', v.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries));
         });
-        Apply(prefix + "memberOrPolicyNumber", v => policy.MemberOrPolicyNumber = v);
-        Apply(prefix + "memberIdPolicyNumber", v => policy.MemberOrPolicyNumber = v);
+        if (changes.TryGetValue(memberKey, out var member) || changes.TryGetValue(memberAlias, out member))
+        {
+            policy.MemberOrPolicyNumber = member;
+            touched = true;
+        }
+        else if (createPolicy)
+            policy.MemberOrPolicyNumber = submitted.GetValueOrDefault(memberKey) ?? submitted.GetValueOrDefault(memberAlias);
         Apply(prefix + "groupNumber", v => policy.GroupNumber = v);
-        if (priority == InsuranceCoveragePriority.Primary)
+        if (primary)
         {
             Apply("payerType", v => policy.PayerType = ParsePayerType(v ?? ""));
             Apply("adjusterName", v => policy.AdjusterName = v);
@@ -197,6 +207,13 @@ public static class IntakeDomainProjection
         if (rows.Count != (reference is null ? 0 : 1))
             throw new InvalidOperationException("Select the specific authorization or referral in the policy editor to correct this entry.");
         var row = rows.SingleOrDefault();
+        var startChanged = fields.TryGetValue("authorizationStartDate", out var startValue);
+        var endChanged = fields.TryGetValue("authorizationEndDate", out var endValue);
+        var start = startChanged ? LegacyDate(startValue) : row?.StartDate;
+        var end = endChanged ? LegacyDate(endValue) : row?.EndDate;
+        if ((startChanged || endChanged) && start > end)
+            throw new ArgumentException("Authorization start date must not be after the end date.");
+
         if (row is null)
         {
             row = new() { PatientId = patient.Id, ClinicId = patient.ClinicId, PatientInsurancePolicyId = policy.Id };
@@ -210,8 +227,8 @@ public static class IntakeDomainProjection
         Apply("authorizationType", v => row.AuthorizationType = v?.Contains("referral", StringComparison.OrdinalIgnoreCase) == true ? InsuranceAuthorizationType.Referral : InsuranceAuthorizationType.Authorization);
         Apply("authorizationStatus", v => row.Status = ParseLegacyEnum<InsuranceAuthorizationStatus>(v));
         Apply("dateAuthorizationReceived", v => row.ReceivedDate = LegacyDate(v));
-        Apply("authorizationStartDate", v => row.StartDate = LegacyDate(v));
-        Apply("authorizationEndDate", v => row.EndDate = LegacyDate(v));
+        row.StartDate = start;
+        row.EndDate = end;
         Apply("numberOfVisitsOrUnitsAuthorized", v => row.AuthorizedUnits = LegacyAmount(v));
         Apply("visitsUsed", v => row.UsedUnits = LegacyAmount(v));
         Apply("visitLimitPeriod", v => row.VisitLimitPeriod = ParseLegacyEnum<InsuranceVisitLimitPeriod>(v));

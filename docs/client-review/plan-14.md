@@ -57,6 +57,37 @@ The review inventory contained 13 inline threads, including one open thread and 
 
 Of the 12 earlier findings documented above, the access-bypass report remains invalid. The two provider migration reports and the nine previously fixed findings are outdated on this head. Commits `4bd8f872` and `7ce2e07f` contain the nine fixes. The earlier history-match fix checks edits to entries in the JSON history array. The new conflict check covers a flat legacy form with an absent previous number. Only the negative-limit finding has an open inline thread.
 
+### December 2 review of `87a43d06`
+
+Copilot completed its review at 22:32 UTC. The review summary identified two omitted risks. Its job log recorded four candidates and retained two locations in `IntakeDomainProjection.cs`, one for each risk. The log exposes their locations and severity. The explanations below come from the code and its callers. [Review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/169#pullrequestreview-6160222033) · [Copilot job log](https://github.com/BlackHouseDeveloper/PTDoc/actions/runs/46984709190/job/143835145051)
+
+| Finding on the published commit | Classification | Evidence and local change |
+| --- | --- | --- |
+| Omitted finding at lines 133–135, creating a policy from a legacy chart | Valid | A patient PUT that changed only a group number created a policy using only changed fields. Intake prefill then read the new row and lost access to the previous carrier, member number and limits. The projection now uses the submitted coverage for each new primary or secondary policy and applies only edits to existing rows. Tests read back both policies and the intake profile, exercise both primary member-number spellings, and check that invalid coverage prevents creation. |
+| Omitted finding at lines 213–214, editing a flat authorization date | Valid | The patient PUT assigned each edited date independently. A start date valid against the old chart JSON could exceed the end date stored by the policy editor. The inverse could also happen. The projection now checks the merged range before saving, consistent with `InsurancePolicyService.ValidateCoverageFields`. API tests cover both directions, an invalid new authorization, unchanged data and versions after rejection, equal dates and clearing either bound. |
+| Second candidate for each location and 19 links in Copilot's historical issue lists | Duplicate | Each candidate pair identifies the same file, lines and failure. The issue-list links point back to previously classified threads. |
+
+The current thread inventory contains 13 inline threads, all resolved. GitHub marks eight of their diff locations outdated. All review summaries and the PR conversation were checked for additional findings, including minimized comments and **Previously missed** sections. Neither omitted finding has an inline thread.
+
+| Earlier finding | Classification on `87a43d06` | Supporting code or regression |
+| --- | --- | --- |
+| CodeQL access bypass | Invalid | The workflow route requires `InsurancePolicyWrite`. The service verifies the patient, clinic and child ownership. The flagged helper assigns coverage fields. |
+| PostgreSQL upgrade removes columns | Outdated | The migration adds both nullable columns in `Up` and drops them in `Down`. `InsurancePolicyMigrationTests` checks the provider operations. |
+| SQL Server upgrade removes columns or duplicates an index | Outdated | Both directions contain only the two column operations. The migration tests and generated SQL cover the index report. |
+| Missing match for a legacy history edit | Outdated | `LegacyCorrection_DoesNotReinsertReferralRenamedInPolicyEditor` checks that renaming the original referral blocks a stale history edit. |
+| Adding a child to a saved policy | Outdated | The service explicitly adds the child to the DbSet. `ExistingPolicy_InsertsNewChildAndArchivesSelectedEntryWithoutRewritingEvidence` reloads it from SQLite. |
+| Isolated field edits and clears on existing records | Outdated | `LegacyPatch_AppliesIsolatedEditsAndClears_WithoutReplayingLimitsOrUsage` checks field-level edits and preservation of unrelated values. |
+| Per-entry archive | Outdated | The editor submits the selected entry for archival. The SQLite workflow regression checks that its reference and usage survive. |
+| Secondary member-number aliases | Outdated | `LegacySecondaryMemberAliases_OnlyProjectAnActualEdit` covers both spellings, a correction, an unrelated save and a clear. |
+| Payer-type precedence and carrier-free Self Pay | Outdated | `LegacyPayerType_CanonicalSelfPayCreatesPolicyAndAliasOnlyEditsPreserveCorrections` checks both creation and existing-policy updates. |
+| Invalid policy effective-date range | Outdated | `LegacyPatientUpdate_ValidatesAgainstStoredCoverageBeforeSaving` checks either edited policy endpoint against its stored counterpart. |
+| Coinsurance outside 0–100 | Outdated | The same API regression rejects 100.01 with no partial write and accepts 100. |
+| Stale visit limit after accepting the current primary policy | Outdated | `UseCurrentPrimary_ReplacesStaleLimitBeforeSubmittingSamePolicy` submits a corrected limit and a cleared limit. |
+| Negative intake visit limit | Outdated | `Submit_NegativePolicyVisitLimitLeavesDraftUnlockedAndChartUnchanged` exercises signed-in and standalone submissions. `Submit_NegativeVisitLimitRejectsBeforeTrackingChangesAndAllowsCorrection` covers the native service. |
+| Previously missed sole historical referral | Outdated | `LegacyAuthorizationWithoutPreviousReference_PreservesSoleHistoricalReferral` verifies HTTP 409 and preservation of the existing referral when the flat form lacks a previous reference. |
+
+On December 3 the repository owner confirmed that the Release build, focused tests and full CoreCi suite passed with both fixes. The CoreCi test report records 2,881 tests passed. Neither finding has an open thread eligible for reply or resolution.
+
 ## Dependencies, blockers and owners
 
 No unresolved implementation prerequisite for the bounded changes; remaining acceptance work is listed below.
