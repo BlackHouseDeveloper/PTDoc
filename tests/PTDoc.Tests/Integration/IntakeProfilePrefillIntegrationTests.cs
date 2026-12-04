@@ -1144,8 +1144,13 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         var payer = JsonSerializer.Deserialize<Dictionary<string, object>>(patient.PayerInfoJson)!;
         var row = new Dictionary<string, string>
         {
-            ["entryId"] = "referral", ["recordType"] = "Referral", ["referenceNumber"] = "REF-7",
-            ["startDate"] = "2026-01-01", ["endDate"] = "2026-03-31", ["visitsOrUnitsAuthorized"] = "6", ["notes"] = "Original"
+            ["entryId"] = "referral",
+            ["recordType"] = "Referral",
+            ["referenceNumber"] = "REF-7",
+            ["startDate"] = "2026-01-01",
+            ["endDate"] = "2026-03-31",
+            ["visitsOrUnitsAuthorized"] = "6",
+            ["notes"] = "Original"
         };
         payer["authorizationReferralHistory"] = new[] { row };
         using var initial = await staff.PutAsJsonAsync(path, new UpdatePatientRequest { PayerInfoJson = JsonSerializer.Serialize(payer) });
@@ -1154,7 +1159,8 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         row[field] = value;
         using var correction = await staff.PutAsJsonAsync(path, new UpdatePatientRequest
         {
-            PayerInfoJson = JsonSerializer.Serialize(payer), ExpectedLastModifiedUtc = fresh.LastModifiedUtc
+            PayerInfoJson = JsonSerializer.Serialize(payer),
+            ExpectedLastModifiedUtc = fresh.LastModifiedUtc
         });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, correction.StatusCode);
         var unchanged = (await staff.GetFromJsonAsync<PatientResponse>(path))!;

@@ -48,8 +48,10 @@ public sealed class InsurancePolicyServiceTests : IDisposable
     {
         string LegacyJson(string amount, string limitType) => System.Text.Json.JsonSerializer.Serialize(new
         {
-            insuranceCompanyName = "Primary", secondaryInsuranceCompanyName = "Secondary",
-            totalVisitLimit = amount, visitLimitType = limitType
+            insuranceCompanyName = "Primary",
+            secondaryInsuranceCompanyName = "Secondary",
+            totalVisitLimit = amount,
+            visitLimitType = limitType
         });
         patient.PayerInfoJson = LegacyJson(limit, type);
         await db.SaveChangesAsync();
@@ -77,11 +79,13 @@ public sealed class InsurancePolicyServiceTests : IDisposable
     {
         var saved = await service.UpsertPolicyAsync(patient.Id, null, new()
         {
-            CarrierDisplayName = "Saved carrier", CoveragePriority = InsuranceCoveragePriority.Primary
+            CarrierDisplayName = "Saved carrier",
+            CoveragePriority = InsuranceCoveragePriority.Primary
         }, default);
         var draft = new PTDoc.Application.Services.IntakeResponseDraft
         {
-            PrefilledPrimaryPolicyId = saved.Id, PrefilledPrimaryPolicyModifiedUtc = saved.LastModifiedUtc,
+            PrefilledPrimaryPolicyId = saved.Id,
+            PrefilledPrimaryPolicyModifiedUtc = saved.LastModifiedUtc,
             TotalVisitLimit = "12.5"
         };
         db.ChangeTracker.Clear();
