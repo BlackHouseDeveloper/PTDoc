@@ -79,12 +79,12 @@ public sealed class NoteWorkspaceV2Service(
             form.PatientId == patientId && form.ClinicId == note.ClinicId && form.EncounterNoteId == noteId &&
             form.EncounterIsReEvaluation == note.IsReEvaluation && form.IsLocked && form.SubmittedAt.HasValue &&
             form.QuestionnaireDefinitionId == definition, cancellationToken);
-        if (intake is null || !IntakeEncounterRules.HasSupportedResponseVersion(intake, intake.ResponseJson)
-            || IntakeEncounterRules.ValidateSubmission(intake) is not null) return null;
+        if (intake is null || !IntakeEncounterRules.HasSupportedResponseVersion(intake, intake.ResponseJson)) return null;
         NoteWorkspaceV2Payload payload;
         if (!IntakeEncounterRules.IsShort(intake)) payload = BuildEvaluationSeedPayload(intake, true);
         else
         {
+            if (IntakeEncounterRules.ValidateSubmission(intake) is not null) return null;
             var answers = DeserializeIntakeDraft(intake).VisitQuestionnaire!;
             payload = (await DeserializePayloadAsync(note, cancellationToken)).Payload;
             if (payload.DryNeedling is not null) return null;
