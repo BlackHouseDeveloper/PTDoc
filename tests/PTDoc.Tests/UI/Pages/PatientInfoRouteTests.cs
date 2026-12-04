@@ -226,7 +226,7 @@ public sealed class PatientInfoRouteTests : TestContext
         var payerInfoJson = JsonSerializer.Serialize(new
         {
             insuranceCompanyName = "Primary Health",
-            memberIdPolicyNumber = "PRI-123",
+            memberOrPolicyNumber = "PRI-123",
             secondaryInsuranceCompanyName = "Secondary Health",
             secondaryMemberOrPolicyNumber = "SEC-123",
             secondaryGroupNumber = "SEC-GRP",
@@ -263,6 +263,7 @@ public sealed class PatientInfoRouteTests : TestContext
         cut.WaitForAssertion(() =>
         {
             Assert.Contains("Secondary Health", cut.Markup, StringComparison.Ordinal);
+            Assert.Equal("PRI-123", cut.Find("#pi-member-id").GetAttribute("value"));
             Assert.Contains("SEC-123", cut.Markup, StringComparison.Ordinal);
             Assert.Contains("Alex Adjuster", cut.Markup, StringComparison.Ordinal);
             Assert.Contains("Fax: 555-0201", cut.Find("#pi-case-manager").TextContent, StringComparison.Ordinal);
@@ -280,6 +281,8 @@ public sealed class PatientInfoRouteTests : TestContext
         Assert.Equal("555-0200", root.GetProperty("adjusterPhone").GetString());
         Assert.Equal("adjuster@example.com", root.GetProperty("adjusterEmail").GetString());
         Assert.Equal("555-0201", root.GetProperty("adjusterFax").GetString());
+        Assert.Equal("PRI-123", root.GetProperty("memberIdPolicyNumber").GetString());
+        Assert.Equal("PRI-123", root.GetProperty("memberOrPolicyNumber").GetString());
         Assert.Equal("SEC-123", root.GetProperty("secondaryMemberIdPolicyNumber").GetString());
         Assert.Equal("SEC-123", root.GetProperty("secondaryMemberOrPolicyNumber").GetString());
         Assert.Equal("SEC-GRP", root.GetProperty("secondaryGroupNumber").GetString());

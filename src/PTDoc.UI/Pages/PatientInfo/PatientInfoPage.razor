@@ -231,7 +231,7 @@
                 PatientName = patient.FirstName + " " + patient.LastName,
                 DateOfBirthText = patient.DateOfBirth == default ? string.Empty : patient.DateOfBirth.ToString("M/d/yyyy"),
                 InsuranceCompanyName = payer?.InsuranceCompanyName ?? string.Empty,
-                MemberIdPolicyNumber = payer?.MemberIdPolicyNumber ?? string.Empty,
+                MemberIdPolicyNumber = FirstNonWhiteSpace(payer?.MemberIdPolicyNumber, payer?.MemberOrPolicyNumber),
                 GroupNumber = payer?.GroupNumber ?? string.Empty,
                 SecondaryInsuranceCompanyName = payer?.SecondaryInsuranceCompanyName ?? string.Empty,
                 SecondaryMemberIdPolicyNumber = ResolveSecondaryMemberIdPolicyNumber(payer),
@@ -438,6 +438,7 @@
                 AdditionalFields = loadedPayerInfo?.AdditionalFields,
                 InsuranceCompanyName = Vm.PatientPayer.InsuranceCompanyName,
                 MemberIdPolicyNumber = Vm.PatientPayer.MemberIdPolicyNumber,
+                MemberOrPolicyNumber = Vm.PatientPayer.MemberIdPolicyNumber,
                 GroupNumber = Vm.PatientPayer.GroupNumber,
                 SecondaryInsuranceCompanyName = Vm.PatientPayer.SecondaryInsuranceCompanyName,
                 SecondaryMemberIdPolicyNumber = Vm.PatientPayer.SecondaryMemberIdPolicyNumber,
@@ -560,6 +561,7 @@
         [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
         public string? InsuranceCompanyName { get; set; }
         public string? MemberIdPolicyNumber { get; set; }
+        public string? MemberOrPolicyNumber { get; set; }
         public string? GroupNumber { get; set; }
         public string? SecondaryInsuranceCompanyName { get; set; }
         public string? SecondaryMemberIdPolicyNumber { get; set; }

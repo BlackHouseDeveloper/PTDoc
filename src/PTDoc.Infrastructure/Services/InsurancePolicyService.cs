@@ -61,7 +61,7 @@ public sealed class InsurancePolicyService(
         ArgumentNullException.ThrowIfNull(request.Authorizations);
         ValidatePolicy(request.Policy);
         ValidateAnnotations(request.Policy);
-        if (request.TotalVisitLimit < 0 || request.VisitLimitType is not (null or "" or "visits" or "units" or "combined" or "none" or "unknown"))
+        if (request.TotalVisitLimit < 0 || !IsSupportedVisitLimitType(request.VisitLimitType))
             throw new ArgumentException("Choose a supported visit limit type and a non-negative limit.");
         if (request.Authorizations.Count > 100 || request.Authorizations.Any(edit => edit is null || edit.Values is null))
             throw new ArgumentException("Authorization changes are invalid.");
@@ -275,8 +275,28 @@ public sealed class InsurancePolicyService(
         var carrier = Get(root, carrierKey); var member = Get(root, memberKey) ?? (priority == InsuranceCoveragePriority.Primary ? Get(root, "memberOrPolicyNumber") : Get(root, "secondaryMemberOrPolicyNumber")); var group = Get(root, groupKey);
         if (string.IsNullOrWhiteSpace(carrier) && string.IsNullOrWhiteSpace(member) && string.IsNullOrWhiteSpace(group)) return 0;
         if (await db.PatientInsurancePolicies.AnyAsync(p => p.PatientId == patient.Id && p.CoveragePriority == priority && !p.IsArchived && p.Status == InsurancePolicyStatus.Active, ct)) return 0;
-        db.PatientInsurancePolicies.Add(new PatientInsurancePolicy { PatientId = patient.Id, ClinicId = patient.ClinicId, CoveragePriority = priority, CarrierKey = Slug(carrier), CarrierDisplayName = carrier, PayerType = ParsePayerType(Get(root, "payerType") ?? Get(root, "providerType")), MemberOrPolicyNumber = member, GroupNumber = group, EffectiveStartDate = Date(Get(root, "effectiveStartDate")), EffectiveEndDate = Date(Get(root, "effectiveEndDate")), PlanYearType = ParsePlanYear(Get(root, "yearType")), TotalVisitLimit = priority == InsuranceCoveragePriority.Primary ? Decimal(Get(root, "totalVisitLimit")) : null, VisitLimitType = priority == InsuranceCoveragePriority.Primary ? Get(root, "visitLimitType") : null, DeductibleAmount = Decimal(Get(root, "deductibleAmount")), DeductibleMet = Decimal(Get(root, "deductibleMet")), OutOfPocketMaximum = Decimal(Get(root, "outOfPocketMaximum")), OutOfPocketMet = Decimal(Get(root, "outOfPocketMet")), CopayAmount = Decimal(Get(root, "copayAmount")), CoinsurancePercent = Decimal(Get(root, "coinsurancePercent")), AdjusterName = Get(root, "adjusterName"), AdjusterPhone = Get(root, "adjusterPhone"), AdjusterEmail = Get(root, "adjusterEmail"), AdjusterFax = Get(root, "adjusterFax"), Status = InsurancePolicyStatus.Active, LastModifiedUtc = DateTime.UtcNow, ModifiedByUserId = identityContext.GetCurrentUserId(), SyncState = SyncState.Pending });
+        decimal? limit = null;
+        string? limitType = null;
+        if (priority == InsuranceCoveragePriority.Primary)
+        {
+            var text = ReadLimitText(root, "totalVisitLimit");
+            limit = Decimal(text);
+            limitType = ReadLimitText(root, "visitLimitType");
+            if ((text is not null && limit is null) || limit < 0 || !IsSupportedVisitLimitType(limitType))
+                throw new JsonException("Invalid legacy policy visit limit.");
+        }
+        db.PatientInsurancePolicies.Add(new PatientInsurancePolicy { PatientId = patient.Id, ClinicId = patient.ClinicId, CoveragePriority = priority, CarrierKey = Slug(carrier), CarrierDisplayName = carrier, PayerType = ParsePayerType(Get(root, "payerType") ?? Get(root, "providerType")), MemberOrPolicyNumber = member, GroupNumber = group, EffectiveStartDate = Date(Get(root, "effectiveStartDate")), EffectiveEndDate = Date(Get(root, "effectiveEndDate")), PlanYearType = ParsePlanYear(Get(root, "yearType")), TotalVisitLimit = limit, VisitLimitType = limitType, DeductibleAmount = Decimal(Get(root, "deductibleAmount")), DeductibleMet = Decimal(Get(root, "deductibleMet")), OutOfPocketMaximum = Decimal(Get(root, "outOfPocketMaximum")), OutOfPocketMet = Decimal(Get(root, "outOfPocketMet")), CopayAmount = Decimal(Get(root, "copayAmount")), CoinsurancePercent = Decimal(Get(root, "coinsurancePercent")), AdjusterName = Get(root, "adjusterName"), AdjusterPhone = Get(root, "adjusterPhone"), AdjusterEmail = Get(root, "adjusterEmail"), AdjusterFax = Get(root, "adjusterFax"), Status = InsurancePolicyStatus.Active, LastModifiedUtc = DateTime.UtcNow, ModifiedByUserId = identityContext.GetCurrentUserId(), SyncState = SyncState.Pending });
         await db.SaveChangesAsync(ct); return 1;
+    }
+
+    internal static bool IsSupportedVisitLimitType(string? value) =>
+        value is null or "" or "visits" or "units" or "combined" or "none" or "unknown";
+
+    private static string? ReadLimitText(JsonElement root, string key)
+    {
+        if (!root.TryGetProperty(key, out var field) || field.ValueKind == JsonValueKind.Null) return null;
+        if (field.ValueKind != JsonValueKind.String) throw new JsonException($"Invalid legacy {key}.");
+        return Trim(field.GetString());
     }
 
     private async Task<int> ImportAuthorizationHistoryAsync(Patient patient, PatientInsurancePolicy policy, JsonElement root, CancellationToken ct)

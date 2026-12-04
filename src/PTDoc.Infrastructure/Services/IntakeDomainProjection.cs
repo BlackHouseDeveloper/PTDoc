@@ -64,18 +64,32 @@ public static class IntakeDomainProjection
         {
             if (property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null)
                 submitted[property.Name] = Trim(property.Value.GetString());
+            else if (property.Name.Equals("visitLimitType", StringComparison.OrdinalIgnoreCase)
+                && (!before.RootElement.TryGetProperty(property.Name, out var previousType)
+                    || previousType.GetRawText() != property.Value.GetRawText()))
+                throw new ArgumentException("Choose a supported visit limit type.");
         }
         var fields = submitted.Where(pair => pair.Value != GetJson(before.RootElement, pair.Key))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
 
         // The form can emit both names even when only one existed in the saved JSON.
-        void ResolveAlias(string name, string alias, bool isPayerType = false)
+        void ResolveAlias(string name, string alias, bool isPayerType = false, bool useEditedSpelling = false)
         {
-            fields.Remove(name);
-            fields.Remove(alias);
+            var nameChanged = fields.Remove(name, out var nameValue);
+            var aliasChanged = fields.Remove(alias, out var aliasValue);
             if (!submitted.TryGetValue(name, out var current) && !submitted.ContainsKey(alias)) return;
             current ??= submitted.GetValueOrDefault(alias);
             var previous = GetJson(before.RootElement, name) ?? GetJson(before.RootElement, alias);
+            if (useEditedSpelling)
+            {
+                if (nameChanged && nameValue != previous) current = nameValue;
+                else if (aliasChanged && aliasValue != previous) current = aliasValue;
+                else
+                {
+                    submitted[name] = current;
+                    return;
+                }
+            }
             if (isPayerType)
             {
                 current = IntakeProfilePrefill.NormalizeProviderType(current) ?? current;
@@ -86,6 +100,7 @@ public static class IntakeDomainProjection
                 fields[name] = current;
             submitted[name] = current;
         }
+        ResolveAlias("memberIdPolicyNumber", "memberOrPolicyNumber", useEditedSpelling: true);
         ResolveAlias("secondaryMemberIdPolicyNumber", "secondaryMemberOrPolicyNumber");
         ResolveAlias("payerType", "providerType", isPayerType: true);
         if (previousPayerInfoJson is null && !fields.ContainsKey("authorizationNumber") && Trim(patient.AuthorizationNumber) is { } reference)
@@ -99,7 +114,7 @@ public static class IntakeDomainProjection
         await PatchLegacyPolicyAsync(db, patient, fields, submitted, InsuranceCoveragePriority.Secondary, userId, ct);
         if (primary is not null)
             await PatchLegacyAuthorizationAsync(db, patient, primary, fields, before.RootElement, userId, ct);
-        if (previousPayerInfoJson is null) await UpsertAuthorizationHistoryAsync(db, patient, payerInfoJson, userId, ct);
+        if (previousPayerInfoJson is null) await UpsertAuthorizationHistoryAsync(db, patient, primary, after.RootElement, userId, ct);
         else await UpdateAuthorizationHistoryAsync(db, patient, previousPayerInfoJson, payerInfoJson, userId, ct);
     }
 
@@ -122,6 +137,8 @@ public static class IntakeDomainProjection
         var fields = createPolicy ? submitted : changes;
         if (primary)
         {
+            if (fields.TryGetValue("visitLimitType", out var limitType) && !InsurancePolicyService.IsSupportedVisitLimitType(limitType))
+                throw new ArgumentException("Choose a supported visit limit type.");
             if (fields.TryGetValue("coinsurancePercent", out var coinsurance) && LegacyAmount(coinsurance) > 100)
                 throw new ArgumentException("Coinsurance percent must be between 0 and 100.");
             if (fields.ContainsKey("effectiveStartDate") || fields.ContainsKey("effectiveEndDate"))
@@ -261,7 +278,9 @@ public static class IntakeDomainProjection
 
     internal static string? ValidateVisitLimit(IntakeResponseDraft draft, out decimal? limit)
     {
-        limit = draft.OmitPrimaryPolicy ? null : ParseDecimal(draft.TotalVisitLimit);
+        var value = draft.OmitPrimaryPolicy ? null : Trim(draft.TotalVisitLimit);
+        limit = ParseDecimal(value);
+        if (value is not null && limit is null) return "Enter a valid number for the policy visit limit.";
         return limit < 0 ? "The policy visit limit must be zero or greater." : null;
     }
 
@@ -273,13 +292,7 @@ public static class IntakeDomainProjection
         await UpsertProviderAsync(db, patient, draft.PrimaryDoctorName, draft.PrimaryDoctorPhone, null, PatientProviderRole.PrimaryCare, userId, ct);
         await UpsertProviderAsync(db, patient, draft.ReferringDoctorName, draft.ReferringDoctorPhone, draft.ReferringDoctorNpi, PatientProviderRole.Referring, userId, ct);
         if (!draft.OmitPrimaryPolicy) await UpsertPolicyAsync(db, patient, InsuranceCoveragePriority.Primary, draft.InsuranceCompanyName, draft.MemberOrPolicyNumber, draft.GroupNumber, draft.PayerType, draft.AdjusterName, draft.AdjusterPhone, draft.AdjusterEmail, draft.AdjusterFax, userId, ct,
-            draft.PrefilledPrimaryPolicyId, draft.PrefilledPrimaryPolicyModifiedUtc, requireAcceptedSource);
-        if (limit.HasValue)
-        {
-            var primary = db.PatientInsurancePolicies.Local.SingleOrDefault(p => p.PatientId == patient.Id && p.ClinicId == patient.ClinicId
-                && p.CoveragePriority == InsuranceCoveragePriority.Primary && !p.IsArchived && p.Status == InsurancePolicyStatus.Active);
-            if (primary is not null) primary.TotalVisitLimit = limit;
-        }
+            draft.PrefilledPrimaryPolicyId, draft.PrefilledPrimaryPolicyModifiedUtc, requireAcceptedSource, limit);
         if (!draft.OmitSecondaryPolicy) await UpsertPolicyAsync(db, patient, InsuranceCoveragePriority.Secondary, draft.SecondaryInsuranceCompanyName, draft.SecondaryMemberOrPolicyNumber, draft.SecondaryGroupNumber, null, null, null, null, null, userId, ct,
             draft.PrefilledSecondaryPolicyId, draft.PrefilledSecondaryPolicyModifiedUtc, requireAcceptedSource);
         if (!draft.OmitPrimaryPolicy) await UpsertAuthorizationAsync(db, patient, draft, userId, ct);
@@ -328,9 +341,12 @@ public static class IntakeDomainProjection
               && string.Equals(Trim(entry.Phone), phone, StringComparison.OrdinalIgnoreCase);
 
     private static async Task UpsertPolicyAsync(ApplicationDbContext db, Patient patient, InsuranceCoveragePriority priority, string? carrier, string? member, string? group, string? payerType, string? adjusterName, string? adjusterPhone, string? adjusterEmail, string? adjusterFax, Guid userId, CancellationToken ct,
-        Guid? sourceId, DateTime? sourceModifiedUtc, bool requireAcceptedSource)
+        Guid? sourceId, DateTime? sourceModifiedUtc, bool requireAcceptedSource, decimal? totalVisitLimit = null)
     {
-        carrier = Trim(carrier); member = Trim(member); group = Trim(group); var normalizedPayerType = string.IsNullOrWhiteSpace(payerType) ? InsurancePayerType.Other : ParsePayerType(payerType); if (carrier is null && member is null && group is null && normalizedPayerType != InsurancePayerType.SelfPay) return;
+        carrier = Trim(carrier); member = Trim(member); group = Trim(group);
+        var normalizedPayerType = string.IsNullOrWhiteSpace(payerType) ? InsurancePayerType.Other : ParsePayerType(payerType);
+        if (carrier is null && member is null && group is null && normalizedPayerType != InsurancePayerType.SelfPay
+            && !(sourceId.HasValue && totalVisitLimit.HasValue)) return;
         var policy = await db.PatientInsurancePolicies.FirstOrDefaultAsync(p => p.PatientId == patient.Id && p.ClinicId == patient.ClinicId
             && p.CoveragePriority == priority && !p.IsArchived && p.Status == InsurancePolicyStatus.Active
             && (!sourceId.HasValue || p.Id == sourceId.Value), ct);
@@ -341,6 +357,7 @@ public static class IntakeDomainProjection
         if (carrier is not null) { policy.CarrierDisplayName = carrier; policy.CarrierKey = string.Join('-', carrier.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries)); }
         if (member is not null) policy.MemberOrPolicyNumber = member; if (group is not null) policy.GroupNumber = group;
         if (!string.IsNullOrWhiteSpace(payerType)) policy.PayerType = normalizedPayerType;
+        if (totalVisitLimit.HasValue) policy.TotalVisitLimit = totalVisitLimit;
         if (Trim(adjusterName) is { } name) policy.AdjusterName = name; if (Trim(adjusterPhone) is { } phone) policy.AdjusterPhone = phone; if (Trim(adjusterEmail) is { } email) policy.AdjusterEmail = email; if (Trim(adjusterFax) is { } fax) policy.AdjusterFax = fax;
         policy.LastModifiedUtc = DateTime.UtcNow; policy.ModifiedByUserId = userId; policy.SyncState = SyncState.Pending;
     }
@@ -369,28 +386,40 @@ public static class IntakeDomainProjection
         authorization.LastModifiedUtc = DateTime.UtcNow; authorization.ModifiedByUserId = userId; authorization.SyncState = SyncState.Pending;
     }
 
-    private static async Task UpsertAuthorizationHistoryAsync(ApplicationDbContext db, Patient patient, string? payerInfoJson, Guid userId, CancellationToken ct)
+    private static (DateTime? Start, DateTime? End, decimal? Units) ReadHistoryCoverage(JsonElement item,
+        JsonElement previous = default, PatientInsuranceAuthorization? stored = null)
     {
-        JsonDocument document;
-        try { document = JsonDocument.Parse(payerInfoJson ?? "{}"); } catch (JsonException) { return; }
-        using (document)
+        string? ReadText(string name)
         {
-            if (!TryGetHistory(document.RootElement, out var history) || history.ValueKind != JsonValueKind.Array) return;
-            var policy = db.PatientInsurancePolicies.Local.FirstOrDefault(value => value.PatientId == patient.Id && value.ClinicId == patient.ClinicId && value.CoveragePriority == InsuranceCoveragePriority.Primary && value.Status == InsurancePolicyStatus.Active && !value.IsArchived)
-                ?? await db.PatientInsurancePolicies.FirstOrDefaultAsync(value => value.PatientId == patient.Id && value.ClinicId == patient.ClinicId && value.CoveragePriority == InsuranceCoveragePriority.Primary && value.Status == InsurancePolicyStatus.Active && !value.IsArchived, ct);
-            if (policy is null) return;
-            foreach (var item in history.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.Object) continue;
-                var recordType = GetJson(item, "recordType"); var reference = GetJson(item, "referenceNumber"); var start = ParseDate(GetJson(item, "startDate")); var end = ParseDate(GetJson(item, "endDate")); var type = recordType?.Contains("referral", StringComparison.OrdinalIgnoreCase) == true ? InsuranceAuthorizationType.Referral : InsuranceAuthorizationType.Authorization;
-                var existing = db.PatientInsuranceAuthorizations.Local.FirstOrDefault(value => value.PatientInsurancePolicyId == policy.Id && value.ClinicId == patient.ClinicId && !value.IsArchived && value.AuthorizationType == type && value.ReferenceNumber == reference && value.StartDate == start && value.EndDate == end)
-                    ?? await db.PatientInsuranceAuthorizations.FirstOrDefaultAsync(value => value.PatientInsurancePolicyId == policy.Id && value.ClinicId == patient.ClinicId && !value.IsArchived && value.AuthorizationType == type && value.ReferenceNumber == reference && value.StartDate == start && value.EndDate == end, ct);
-                if (existing is null) { existing = new() { PatientInsurancePolicyId = policy.Id, PatientId = patient.Id, ClinicId = patient.ClinicId, AuthorizationType = type, ReferenceNumber = reference, StartDate = start, EndDate = end }; db.PatientInsuranceAuthorizations.Add(existing); }
-                if (Enum.TryParse<InsuranceAuthorizationStatus>(GetJson(item, "status"), true, out var status)) existing.Status = status;
-                if (ParseDecimal(GetJson(item, "visitsOrUnitsAuthorized")) is { } units) existing.AuthorizedUnits = units;
-                if (Trim(GetJson(item, "notes")) is { } notes) existing.Notes = notes;
-                existing.LastModifiedUtc = DateTime.UtcNow; existing.ModifiedByUserId = userId; existing.SyncState = SyncState.Pending;
-            }
+            var field = HistoryField(item, name);
+            return field.IsText ? field.Value : throw new ArgumentException($"Enter a valid history value for {name}.");
+        }
+        bool Changed(string field) => stored is null || HistoryField(previous, field) != HistoryField(item, field);
+        var start = Changed("startDate") ? LegacyDate(ReadText("startDate")) : stored!.StartDate;
+        var end = Changed("endDate") ? LegacyDate(ReadText("endDate")) : stored!.EndDate;
+        var units = Changed("visitsOrUnitsAuthorized") ? LegacyAmount(ReadText("visitsOrUnitsAuthorized")) : stored!.AuthorizedUnits;
+        if (start > end) throw new ArgumentException("Authorization start date must not be after the end date.");
+        if (units < 0) throw new ArgumentException("Enter a non-negative insurance amount.");
+        return (start, end, units);
+    }
+
+    private static async Task UpsertAuthorizationHistoryAsync(ApplicationDbContext db, Patient patient, PatientInsurancePolicy? policy,
+        JsonElement current, Guid userId, CancellationToken ct)
+    {
+        if (!TryGetHistory(current, out var history) || history.ValueKind != JsonValueKind.Array) return;
+        foreach (var item in history.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.Object))
+        {
+            var (start, end, units) = ReadHistoryCoverage(item);
+            if (policy is null) continue;
+            var reference = GetJson(item, "referenceNumber");
+            var type = GetJson(item, "recordType")?.Contains("referral", StringComparison.OrdinalIgnoreCase) == true ? InsuranceAuthorizationType.Referral : InsuranceAuthorizationType.Authorization;
+            var existing = db.PatientInsuranceAuthorizations.Local.FirstOrDefault(value => value.PatientInsurancePolicyId == policy.Id && value.ClinicId == patient.ClinicId && !value.IsArchived && value.AuthorizationType == type && value.ReferenceNumber == reference && value.StartDate == start && value.EndDate == end)
+                ?? await db.PatientInsuranceAuthorizations.FirstOrDefaultAsync(value => value.PatientInsurancePolicyId == policy.Id && value.ClinicId == patient.ClinicId && !value.IsArchived && value.AuthorizationType == type && value.ReferenceNumber == reference && value.StartDate == start && value.EndDate == end, ct);
+            if (existing is null) { existing = new() { PatientInsurancePolicyId = policy.Id, PatientId = patient.Id, ClinicId = patient.ClinicId, AuthorizationType = type, ReferenceNumber = reference, StartDate = start, EndDate = end }; db.PatientInsuranceAuthorizations.Add(existing); }
+            if (ReadHistoryStatus(item) is { } status) existing.Status = status;
+            if (units.HasValue) existing.AuthorizedUnits = units;
+            if (GetJson(item, "notes") is { } notes) existing.Notes = notes;
+            existing.LastModifiedUtc = DateTime.UtcNow; existing.ModifiedByUserId = userId; existing.SyncState = SyncState.Pending;
         }
     }
 
@@ -440,24 +469,32 @@ public static class IntakeDomainProjection
                 throw new InvalidOperationException("This history entry has changed. Use the policy editor to correct the existing authorization or referral.");
             if (entity is not null && old.ValueKind == JsonValueKind.Undefined)
                 throw new InvalidOperationException("This history entry matches a saved authorization or referral. Edit the existing record in the policy editor.");
-            var isNew = entity is null;
+            var coverage = ReadHistoryCoverage(item, old, entity);
             if (entity is null)
             {
                 entity = new() { PatientInsurancePolicyId = policy.Id, PatientId = patient.Id, ClinicId = patient.ClinicId };
                 db.PatientInsuranceAuthorizations.Add(entity);
             }
-            bool Changed(string field) => isNew || old.ValueKind == JsonValueKind.Undefined || GetJson(old, field) != GetJson(item, field);
+            bool Changed(string field) => old.ValueKind == JsonValueKind.Undefined || HistoryField(old, field) != HistoryField(item, field);
             if (Changed("recordType")) entity.AuthorizationType = GetJson(item, "recordType")?.Contains("referral", StringComparison.OrdinalIgnoreCase) == true ? InsuranceAuthorizationType.Referral : InsuranceAuthorizationType.Authorization;
             if (Changed("referenceNumber")) entity.ReferenceNumber = GetJson(item, "referenceNumber");
-            if (Changed("startDate")) entity.StartDate = ParseDate(GetJson(item, "startDate"));
-            if (Changed("endDate")) entity.EndDate = ParseDate(GetJson(item, "endDate"));
-            if (Changed("status") && Enum.TryParse<InsuranceAuthorizationStatus>(GetJson(item, "status"), true, out var status)) entity.Status = status;
-            if (Changed("visitsOrUnitsAuthorized")) entity.AuthorizedUnits = ParseDecimal(GetJson(item, "visitsOrUnitsAuthorized"));
+            entity.StartDate = coverage.Start;
+            entity.EndDate = coverage.End;
+            if (Changed("status") && ReadHistoryStatus(item) is { } status) entity.Status = status;
+            entity.AuthorizedUnits = coverage.Units;
             if (Changed("notes")) entity.Notes = GetJson(item, "notes");
             entity.LastModifiedUtc = DateTime.UtcNow;
             entity.ModifiedByUserId = userId;
             entity.SyncState = SyncState.Pending;
         }
+    }
+
+    private static InsuranceAuthorizationStatus? ReadHistoryStatus(JsonElement item)
+    {
+        // Text-only legacy labels such as Active and Superseded stay in the chart JSON.
+        if (!Enum.TryParse<InsuranceAuthorizationStatus>(GetJson(item, "status"), true, out var status)) return null;
+        if (!Enum.IsDefined(status)) throw new ArgumentException("Choose a supported authorization status.");
+        return status;
     }
 
     private static bool TryGetHistory(JsonElement root, out JsonElement history)
@@ -476,7 +513,19 @@ public static class IntakeDomainProjection
 
     private static bool SameHistoryValues(JsonElement left, JsonElement right) =>
         new[] { "recordType", "referenceNumber", "status", "startDate", "endDate", "visitsOrUnitsAuthorized", "notes" }
-            .All(field => GetJson(left, field) == GetJson(right, field));
+            .All(field => HistoryField(left, field) == HistoryField(right, field));
+
+    private static (bool IsText, string? Value) HistoryField(JsonElement item, string name)
+    {
+        foreach (var property in item.EnumerateObject())
+        {
+            if (!property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+            return property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null
+                ? (true, Trim(property.Value.GetString()))
+                : (false, property.Value.GetRawText());
+        }
+        return (true, null);
+    }
 
     private static InsurancePayerType ParsePayerType(string value) => (IntakeProfilePrefill.NormalizeProviderType(value) ?? value).Trim().ToLowerInvariant() switch { "commercial" => InsurancePayerType.Commercial, "medicare" => InsurancePayerType.Medicare, "medicaid" => InsurancePayerType.Medicaid, "tricare" => InsurancePayerType.Tricare, "workers' compensation" => InsurancePayerType.WorkersCompensation, "motor vehicle" => InsurancePayerType.MotorVehicle, "liability" => InsurancePayerType.Liability, "self pay" => InsurancePayerType.SelfPay, _ => InsurancePayerType.Other };
     private static DateTime? ParseDate(string? value) => DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed) ? parsed : null;

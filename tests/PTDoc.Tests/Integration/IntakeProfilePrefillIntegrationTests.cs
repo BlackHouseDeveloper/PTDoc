@@ -789,6 +789,7 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
     [InlineData("effectiveStartDate", "2026-04-01", "2026-03-31")]
     [InlineData("effectiveEndDate", "2026-01-31", "2026-02-01")]
     [InlineData("coinsurancePercent", "100.01", "100")]
+    [InlineData("visitLimitType", "custom-benefit", "units")]
     public async Task LegacyPatientUpdate_ValidatesAgainstStoredCoverageBeforeSaving(string field, string invalid, string valid)
     {
         using var staff = _factory.CreateClientWithRole(Roles.PT);
@@ -816,6 +817,7 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         var stored = await db.PatientInsurancePolicies.AsNoTracking().SingleAsync(p => p.Id == policy.Id);
         Assert.Equal(policy.EffectiveStartDate, stored.EffectiveStartDate);
         Assert.Equal(policy.EffectiveEndDate, stored.EffectiveEndDate);
+        Assert.Equal(policy.VisitLimitType, stored.VisitLimitType);
         Assert.Equal(25m, stored.CoinsurancePercent);
 
         payload[field] = valid;
@@ -827,12 +829,16 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
         var saved = await db.PatientInsurancePolicies.AsNoTracking().SingleAsync(p => p.Id == policy.Id);
         if (field == "coinsurancePercent") Assert.Equal(100m, saved.CoinsurancePercent);
+        else if (field == "visitLimitType") Assert.Equal("units", saved.VisitLimitType);
         else Assert.Equal(saved.EffectiveStartDate, saved.EffectiveEndDate);
     }
 
     [Theory]
     [InlineData("""{"effectiveStartDate":"2026-05-01","effectiveEndDate":"2026-04-30"}""")]
     [InlineData("""{"coinsurancePercent":"101"}""")]
+    [InlineData("""{"insuranceCompanyName":"Primary","visitLimitType":"unrecognized"}""")]
+    [InlineData("""{"insuranceCompanyName":"Primary","visitLimitType":123}""")]
+    [InlineData("""{"insuranceCompanyName":"Primary","authorizationReferralHistory":[{"referenceNumber":"NEW","status":"999"}]}""")]
     [InlineData("""{"insuranceCompanyName":"Primary","authorizationNumber":"NEW","authorizationStartDate":"2026-05-01","authorizationEndDate":"2026-04-30"}""")]
     public async Task LegacyPatientUpdate_RejectsInvalidCoverageWithoutAnActivePolicy(string payerJson)
     {
@@ -846,9 +852,10 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
     }
 
     [Theory]
-    [InlineData("", "P7")]
-    [InlineData("P7", "P8")]
-    public async Task LegacyPolicyCreation_PreservesUnchangedCoverageForBothPriorities(string memberId, string submittedMember)
+    [InlineData(false, "", "P7")]
+    [InlineData(false, "P7", "P8")]
+    [InlineData(true, "P7", "P8")]
+    public async Task LegacyPolicyCreation_PreservesUnchangedCoverageForBothPriorities(bool hadMemberId, string memberId, string submittedMember)
     {
         using var staff = _factory.CreateClientWithRole(Roles.PT);
         var (patient, _) = await CreateReviewFixtureAsync(staff, withPolicies: false);
@@ -860,7 +867,7 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
              "providerType":"Medicare","effectiveEndDate":"2026-06-30","totalVisitLimit":"24","coinsurancePercent":"15",
              "secondaryInsuranceCompanyName":"Secondary","secondaryMemberOrPolicyNumber":"S7","secondaryGroupNumber":"G2"}
             """)!;
-        if (memberId.Length > 0) payer["memberIdPolicyNumber"] = memberId;
+        if (hadMemberId) payer["memberIdPolicyNumber"] = memberId;
         chart.PayerInfoJson = JsonSerializer.Serialize(payer);
         await db.SaveChangesAsync();
 
@@ -985,9 +992,11 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Submit_NegativePolicyVisitLimitLeavesDraftUnlockedAndChartUnchanged(bool standalone)
+    [InlineData(false, "-0.5", "zero or greater")]
+    [InlineData(true, "-0.5", "zero or greater")]
+    [InlineData(false, "twelve", "valid number")]
+    [InlineData(true, "twelve", "valid number")]
+    public async Task Submit_InvalidPolicyVisitLimitLeavesDraftUnlockedAndChartUnchanged(bool standalone, string limit, string expectedError)
     {
         using var staff = _factory.CreateClientWithRole(Roles.PT);
         var (patient, intake) = await CreateReviewFixtureAsync(staff);
@@ -997,7 +1006,7 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
             await CreateAccessTokenAsync(staff, anonymous, intake.Id, patient.Email!));
         var path = standalone ? $"/api/v1/intake/access/{intake.Id}" : $"/api/v1/intake/{intake.Id}";
         var draft = JsonSerializer.Deserialize<IntakeResponseDraft>(intake.ResponseJson, ReviewJson)!;
-        draft.TotalVisitLimit = "-0.5";
+        draft.TotalVisitLimit = limit;
         draft.FullName = "Edited Name";
         using var update = await client.PutAsJsonAsync(path, new UpdateIntakeRequest
         {
@@ -1011,7 +1020,7 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         var before = await db.Patients.AsNoTracking().SingleAsync(p => p.Id == patient.Id);
         using var rejected = await client.PostAsync(path + "/submit", null);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
-        Assert.Contains("visit limit must be zero or greater", await rejected.Content.ReadAsStringAsync());
+        Assert.Contains(expectedError, await rejected.Content.ReadAsStringAsync());
         var form = await db.IntakeForms.AsNoTracking().SingleAsync(f => f.Id == intake.Id);
         Assert.False(form.IsLocked);
         Assert.Null(form.SubmittedAt);
@@ -1118,6 +1127,46 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
         var saved = await db.PatientInsurancePolicies.AsNoTracking().SingleAsync(p => p.Id == policy.Id);
         Assert.Equal((decimal?)currentLimit, saved.TotalVisitLimit);
+    }
+
+    [Theory]
+    [InlineData("visitsOrUnitsAuthorized", "-1")]
+    [InlineData("visitsOrUnitsAuthorized", "invalid")]
+    [InlineData("startDate", "invalid")]
+    [InlineData("startDate", "2026-04-01")]
+    [InlineData("endDate", "2025-12-31")]
+    [InlineData("status", "999")]
+    public async Task LegacyHistoryCorrection_RejectsInvalidCoverage(string field, string value)
+    {
+        using var staff = _factory.CreateClientWithRole(Roles.PT);
+        var (patient, _) = await CreateReviewFixtureAsync(staff);
+        var path = $"/api/v1/patients/{patient.Id}";
+        var payer = JsonSerializer.Deserialize<Dictionary<string, object>>(patient.PayerInfoJson)!;
+        var row = new Dictionary<string, string>
+        {
+            ["entryId"] = "referral", ["recordType"] = "Referral", ["referenceNumber"] = "REF-7",
+            ["startDate"] = "2026-01-01", ["endDate"] = "2026-03-31", ["visitsOrUnitsAuthorized"] = "6", ["notes"] = "Original"
+        };
+        payer["authorizationReferralHistory"] = new[] { row };
+        using var initial = await staff.PutAsJsonAsync(path, new UpdatePatientRequest { PayerInfoJson = JsonSerializer.Serialize(payer) });
+        initial.EnsureSuccessStatusCode();
+        var fresh = (await staff.GetFromJsonAsync<PatientResponse>(path))!;
+        row[field] = value;
+        using var correction = await staff.PutAsJsonAsync(path, new UpdatePatientRequest
+        {
+            PayerInfoJson = JsonSerializer.Serialize(payer), ExpectedLastModifiedUtc = fresh.LastModifiedUtc
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, correction.StatusCode);
+        var unchanged = (await staff.GetFromJsonAsync<PatientResponse>(path))!;
+        Assert.Equal(fresh.PayerInfoJson, unchanged.PayerInfoJson);
+        Assert.Equal(fresh.LastModifiedUtc, unchanged.LastModifiedUtc);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var saved = await db.PatientInsuranceAuthorizations.SingleAsync(a => a.PatientId == patient.Id);
+        Assert.Equal("Original", saved.Notes);
+        Assert.Equal(6m, saved.AuthorizedUnits);
+        Assert.Equal(new DateTime(2026, 1, 1), saved.StartDate);
+        Assert.Equal(new DateTime(2026, 3, 31), saved.EndDate);
     }
 
     private static async Task<(PatientResponse Patient, IntakeResponse Intake)> CreateReviewFixtureAsync(HttpClient staff, bool withPolicies = true)

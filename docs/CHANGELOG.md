@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Submitting a negative policy visit limit leaves the intake editable so the patient or staff member can correct it. When an older payer form has no previous authorization number and the policy already has a referral or authorization, staff are directed to the policy editor to select the intended entry. The existing referral and its usage are preserved.
 - Regression coverage checks that a legacy chart update with a known prior authorization number records usage on the original authorization and saves a separate referral.
 - Creating a primary or secondary policy from an older chart preserves its existing coverage details for intake prefill. Editing one authorization date now checks the other date on the saved authorization. A reversed range leaves the chart and authorization unchanged.
+- Full intake submissions flag unreadable visit limits and save a supplied limit to the primary policy accepted by the patient. Older chart forms preserve corrected primary member numbers across both field spellings and validate visit-limit types and numeric referral statuses.
+- The administrative payer backfill reports malformed limits for correction before creating policies. Browser QA follows the chart’s single insurance link through to the policy editor.
 
 ### Fixed - MAUI navigation to shared pages
 

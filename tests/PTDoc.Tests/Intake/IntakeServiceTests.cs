@@ -748,8 +748,10 @@ public sealed class IntakeServiceTests : IDisposable
         Assert.Equal(draft.PrefilledPrimaryPolicyModifiedUtc, submitted.PrefilledPrimaryPolicyModifiedUtc);
     }
 
-    [Fact]
-    public async Task Submit_NegativeVisitLimitRejectsBeforeTrackingChangesAndAllowsCorrection()
+    [Theory]
+    [InlineData("-1", "zero or greater")]
+    [InlineData("invalid", "valid number")]
+    public async Task Submit_InvalidVisitLimitRejectsBeforeTrackingChangesAndAllowsCorrection(string value, string expectedError)
     {
         var patient = CreatePatient("Original", "Patient");
         var policy = new PatientInsurancePolicy
@@ -765,12 +767,12 @@ public sealed class IntakeServiceTests : IDisposable
         _context.PatientInsurancePolicies.Add(policy);
         await _context.SaveChangesAsync();
         var draft = (await _service.EnsureDraftAsync(patient.Id)).Draft!;
-        draft.TotalVisitLimit = "-1";
+        draft.TotalVisitLimit = value;
         draft.FullName = "Edited Name";
         draft.ReferringDoctorName = "New provider";
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.SubmitAsync(draft));
-        Assert.Contains("visit limit must be zero or greater", error.Message);
+        Assert.Contains(expectedError, error.Message);
         var intake = await _context.IntakeForms.SingleAsync();
         Assert.False(intake.IsLocked);
         Assert.Null(intake.SubmittedAt);

@@ -39,6 +39,59 @@ public sealed class InsurancePolicyServiceTests : IDisposable
         var referral = Assert.Single(policy.Authorizations, value => value.ReferenceNumber == "REF-1");
         Assert.Equal(InsuranceAuthorizationType.Referral, referral.AuthorizationType);
     }
+
+    [Theory]
+    [InlineData("-1", "visits")]
+    [InlineData("twelve", "visits")]
+    [InlineData("12", "invalid")]
+    public async Task Backfill_ReportsInvalidVisitLimitsAndCanBeRetried(string limit, string type)
+    {
+        string LegacyJson(string amount, string limitType) => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            insuranceCompanyName = "Primary", secondaryInsuranceCompanyName = "Secondary",
+            totalVisitLimit = amount, visitLimitType = limitType
+        });
+        patient.PayerInfoJson = LegacyJson(limit, type);
+        await db.SaveChangesAsync();
+        var rejected = await service.BackfillLegacyPayerDataAsync(default);
+        Assert.Contains(patient.Id, rejected.MalformedPatientIds);
+        Assert.Equal(0, rejected.PoliciesCreated);
+        Assert.Empty(await service.ListAsync(patient.Id, default));
+
+        patient.PayerInfoJson = LegacyJson("12.5", "visits");
+        await db.SaveChangesAsync();
+        var corrected = await service.BackfillLegacyPayerDataAsync(default);
+        Assert.Empty(corrected.MalformedPatientIds);
+        Assert.Equal(2, corrected.PoliciesCreated);
+        var policies = await service.ListAsync(patient.Id, default);
+        var primary = Assert.Single(policies, p => p.CoveragePriority == InsuranceCoveragePriority.Primary);
+        Assert.Equal(12.5m, primary.TotalVisitLimit);
+        Assert.Equal("visits", primary.VisitLimitType);
+        var secondary = Assert.Single(policies, p => p.CoveragePriority == InsuranceCoveragePriority.Secondary);
+        Assert.Null(secondary.TotalVisitLimit);
+        Assert.Null(secondary.VisitLimitType);
+    }
+
+    [Fact]
+    public async Task IntakeLimitOnlyEdit_UpdatesAcceptedPolicyInFreshContext()
+    {
+        var saved = await service.UpsertPolicyAsync(patient.Id, null, new()
+        {
+            CarrierDisplayName = "Saved carrier", CoveragePriority = InsuranceCoveragePriority.Primary
+        }, default);
+        var draft = new PTDoc.Application.Services.IntakeResponseDraft
+        {
+            PrefilledPrimaryPolicyId = saved.Id, PrefilledPrimaryPolicyModifiedUtc = saved.LastModifiedUtc,
+            TotalVisitLimit = "12.5"
+        };
+        db.ChangeTracker.Clear();
+        await IntakeDomainProjection.UpsertAsync(db, patient, draft, Guid.NewGuid(), default);
+        await db.SaveChangesAsync();
+        var policy = Assert.Single(await service.ListAsync(patient.Id, default));
+        Assert.Equal(saved.Id, policy.Id);
+        Assert.Equal("Saved carrier", policy.CarrierDisplayName);
+        Assert.Equal(12.5m, policy.TotalVisitLimit);
+    }
     [Fact] public async Task IntakeSameProviderShortcut_ReusesOnePatientScopedCandidateForBothRoles() { var userId = Guid.NewGuid(); var draft = new PTDoc.Application.Services.IntakeResponseDraft { PrimaryDoctorName = "Dr. Shared Provider", PrimaryDoctorPhone = "555-0101", ReferringDoctorName = "Dr. Shared Provider", ReferringDoctorPhone = "555-0101" }; await IntakeDomainProjection.UpsertAsync(db, patient, draft, userId, default); await db.SaveChangesAsync(); var provider = Assert.Single(await db.ProviderDirectoryEntries.ToListAsync()); Assert.Equal(ProviderDirectoryStatus.Pending, provider.Status); Assert.Equal(ProviderSubmissionSource.PatientIntake, provider.SubmissionSource); var relationships = await db.PatientProviderRelationships.OrderBy(value => value.Role).ToListAsync(); Assert.Equal(2, relationships.Count); Assert.All(relationships, relationship => Assert.Equal(provider.Id, relationship.ProviderDirectoryEntryId)); Assert.Contains(relationships, relationship => relationship.Role == PatientProviderRole.PrimaryCare); Assert.Contains(relationships, relationship => relationship.Role == PatientProviderRole.Referring); }
     [Fact] public async Task ArchivedPolicy_IsHiddenByDefaultAndReturnedForHistory() { var policy = await service.UpsertPolicyAsync(patient.Id, null, new() { CoveragePriority = InsuranceCoveragePriority.Primary, CarrierDisplayName = "Historical Carrier", PayerType = InsurancePayerType.Commercial }, default); await service.ArchivePolicyAsync(patient.Id, policy.Id, default); Assert.Empty(await service.ListAsync(patient.Id, default)); var archived = Assert.Single(await service.ListAsync(patient.Id, true, default)); Assert.True(archived.IsArchived); Assert.Equal(InsurancePolicyStatus.Inactive, archived.Status); }
     [Fact] public async Task HistoryList_DeniesPatientOutsideCurrentTenant() { var otherPatient = new Patient { Id = Guid.NewGuid(), ClinicId = Guid.NewGuid(), FirstName = "Other", LastName = "Tenant", DateOfBirth = new(1990, 1, 1) }; db.Patients.Add(otherPatient); await db.SaveChangesAsync(); await Assert.ThrowsAsync<KeyNotFoundException>(() => service.ListAsync(otherPatient.Id, true, default)); }
@@ -299,6 +352,30 @@ public sealed class InsurancePolicyServiceTests : IDisposable
         await IntakeDomainProjection.UpsertPatientRecordAsync(db, patient, edited.Replace("NEW", ""), null, null, user, default, edited);
         await db.SaveChangesAsync();
         Assert.Null((await db.PatientInsurancePolicies.AsNoTracking().SingleAsync()).MemberOrPolicyNumber);
+    }
+
+    [Fact]
+    public async Task LegacyPrimaryMemberAlias_DoesNotReplayUnchangedNumberAfterCorrection()
+    {
+        var before = """{"insuranceCompanyName":"Primary","memberOrPolicyNumber":"OLD"}""";
+        var both = """{"insuranceCompanyName":"Primary","memberOrPolicyNumber":"OLD","memberIdPolicyNumber":"OLD"}""";
+        var user = Guid.NewGuid();
+        await IntakeDomainProjection.UpsertPatientRecordAsync(db, patient, before, null, null, user, default);
+        await db.SaveChangesAsync();
+        var policy = await db.PatientInsurancePolicies.SingleAsync();
+        policy.MemberOrPolicyNumber = "CORRECTED";
+        await db.SaveChangesAsync();
+        var version = policy.LastModifiedUtc;
+
+        await IntakeDomainProjection.UpsertPatientRecordAsync(db, patient, both, null, null, user, default, before);
+        await db.SaveChangesAsync();
+        Assert.Equal("CORRECTED", policy.MemberOrPolicyNumber);
+        Assert.Equal(version, policy.LastModifiedUtc);
+
+        var edited = both.Replace("OLD", "UPDATED");
+        await IntakeDomainProjection.UpsertPatientRecordAsync(db, patient, edited, null, null, user, default, both);
+        await db.SaveChangesAsync();
+        Assert.Equal("UPDATED", policy.MemberOrPolicyNumber);
     }
 
     [Fact]
