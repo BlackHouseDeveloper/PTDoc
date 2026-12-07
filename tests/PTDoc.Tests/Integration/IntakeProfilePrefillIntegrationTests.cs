@@ -853,12 +853,16 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         payer["visitsUsed"] = "3";
         payer["authorizationReferralHistory"] = new JsonArray(new JsonObject
         {
-            ["entryId"] = "history", ["referenceNumber"] = "CURRENT-7", ["startDate"] = "2026-01-02",
-            ["visitsOrUnitsAuthorized"] = conflictingUnits ? "9" : "8", ["notes"] = "First referral"
+            ["entryId"] = "history",
+            ["referenceNumber"] = "CURRENT-7",
+            ["startDate"] = "2026-01-02",
+            ["visitsOrUnitsAuthorized"] = conflictingUnits ? "9" : "8",
+            ["notes"] = "First referral"
         });
         using var response = await staff.PutAsJsonAsync(path, new UpdatePatientRequest
         {
-            PayerInfoJson = payer.ToJsonString(), ExpectedLastModifiedUtc = patient.LastModifiedUtc
+            PayerInfoJson = payer.ToJsonString(),
+            ExpectedLastModifiedUtc = patient.LastModifiedUtc
         });
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -1374,7 +1378,8 @@ public sealed class IntakeProfilePrefillIntegrationTests : IClassFixture<PtDocAp
         payer["deductibleAmount"] = "175";
         using var correction = await staff.PutAsJsonAsync(path, new UpdatePatientRequest
         {
-            PayerInfoJson = JsonSerializer.Serialize(payer), ExpectedLastModifiedUtc = fresh.LastModifiedUtc
+            PayerInfoJson = JsonSerializer.Serialize(payer),
+            ExpectedLastModifiedUtc = fresh.LastModifiedUtc
         });
         Assert.Equal(HttpStatusCode.Conflict, correction.StatusCode);
         Assert.Equal(fresh.PayerInfoJson, (await staff.GetFromJsonAsync<PatientResponse>(path))!.PayerInfoJson);

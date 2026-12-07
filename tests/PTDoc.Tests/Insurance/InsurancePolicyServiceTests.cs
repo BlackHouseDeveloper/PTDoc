@@ -227,17 +227,26 @@ public sealed class InsurancePolicyServiceTests : IDisposable
         var policy = await service.UpsertPolicyAsync(patient.Id, null, new() { CarrierDisplayName = "Carrier" }, default);
         var referral = new PatientInsuranceAuthorization
         {
-            PatientId = patient.Id, ClinicId = clinic, PatientInsurancePolicyId = policy.Id,
-            AuthorizationType = InsuranceAuthorizationType.Referral, AuthorizedUnits = -1,
-            StartDate = new(2025, 3, 1), EndDate = new(2025, 2, 1), LastModifiedUtc = DateTime.UtcNow
+            PatientId = patient.Id,
+            ClinicId = clinic,
+            PatientInsurancePolicyId = policy.Id,
+            AuthorizationType = InsuranceAuthorizationType.Referral,
+            AuthorizedUnits = -1,
+            StartDate = new(2025, 3, 1),
+            EndDate = new(2025, 2, 1),
+            LastModifiedUtc = DateTime.UtcNow
         };
         db.PatientInsuranceAuthorizations.Add(referral);
         await db.SaveChangesAsync();
         var edit = new InsuranceAuthorizationEdit
         {
-            Id = referral.Id, Archive = true, Values = new()
+            Id = referral.Id,
+            Archive = true,
+            Values = new()
             {
-                AuthorizedUnits = referral.AuthorizedUnits, StartDate = referral.StartDate, EndDate = referral.EndDate,
+                AuthorizedUnits = referral.AuthorizedUnits,
+                StartDate = referral.StartDate,
+                EndDate = referral.EndDate,
                 ExpectedLastModifiedUtc = referral.LastModifiedUtc.AddDays(-1)
             }
         };

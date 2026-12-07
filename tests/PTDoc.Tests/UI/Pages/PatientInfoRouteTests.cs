@@ -895,7 +895,9 @@ public sealed class PatientInfoRouteTests : TestContext
         var savedVersion = originalVersion.AddMinutes(1);
         PatientResponse Snapshot(DateTime version, string carrier) => new()
         {
-            Id = patientId, LastModifiedUtc = version, PayerInfoJson = JsonSerializer.Serialize(new { insuranceCompanyName = carrier })
+            Id = patientId,
+            LastModifiedUtc = version,
+            PayerInfoJson = JsonSerializer.Serialize(new { insuranceCompanyName = carrier })
         };
         var patientService = new Mock<IPatientService>();
         patientService.SetupSequence(x => x.GetByIdAsync(patientId, default))

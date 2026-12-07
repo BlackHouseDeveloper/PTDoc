@@ -130,7 +130,9 @@ public sealed class InsuranceWorkflowSqliteTests
         await migrator.MigrateAsync(migrations[limitIndex - 1]);
         var patient = new Patient
         {
-            FirstName = "Synthetic", LastName = "Migration", DateOfBirth = new(1990, 1, 1),
+            FirstName = "Synthetic",
+            LastName = "Migration",
+            DateOfBirth = new(1990, 1, 1),
             PayerInfoJson = """{"insuranceCompanyName":"Existing Carrier","totalVisitLimit":"16","visitLimitType":"visits"}"""
         };
         db.Patients.Add(patient);

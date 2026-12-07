@@ -67,7 +67,11 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
         var ambiguous = Seed(legacy);
         var archived = new PatientInsurancePolicy
         {
-            ClinicId = clinic.Id, PatientId = ambiguous.PatientId, CarrierDisplayName = "Carrier", MemberOrPolicyNumber = "M1", IsArchived = true
+            ClinicId = clinic.Id,
+            PatientId = ambiguous.PatientId,
+            CarrierDisplayName = "Carrier",
+            MemberOrPolicyNumber = "M1",
+            IsArchived = true
         };
         db.PatientInsurancePolicies.Add(archived);
         var secondary = Seed(legacy);
