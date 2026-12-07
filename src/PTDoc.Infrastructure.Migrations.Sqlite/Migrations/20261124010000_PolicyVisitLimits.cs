@@ -24,6 +24,8 @@ namespace PTDoc.Infrastructure.Data.Migrations
                 type: "TEXT",
                 maxLength: 20,
                 nullable: true);
+
+            PolicyVisitLimitBackfill.Apply(migrationBuilder);
         }
 
         /// <inheritdoc />

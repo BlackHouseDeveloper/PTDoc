@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating a primary or secondary policy from an older chart preserves its existing coverage details for intake prefill. Editing one authorization date now checks the other date on the saved authorization. A reversed range leaves the chart and authorization unchanged.
 - Full intake submissions flag unreadable visit limits and save a supplied limit to the primary policy accepted by the patient. Older chart forms preserve corrected primary member numbers across both field spellings and validate visit-limit types and numeric referral statuses.
 - The administrative payer backfill reports malformed limits for correction before creating policies. Browser QA follows the chart’s single insurance link through to the policy editor.
+- Intake preserves the accepted visit-limit unit when it creates a policy from legacy coverage or writes a limit back to the chart. Clearing a previously answered limit removes the amount and retains the unit. An omitted answer preserves the saved limit. Older chart forms reject malformed amounts even before a policy exists.
+- Switching patient charts clears the previous patient’s insurance details, including when a request fails or finishes late. Saving or archiving a policy refreshes additional saved insurance details when the form has no pending edits.
+- After coverage priorities change, the legacy form checks the saved policy identity before applying a correction. It reports a conflict when the intended policy or an existing referral under an archived policy can no longer be matched.
+- Referral history rejects invalid dates, reversed date ranges, and invalid or negative authorized units. Staff can archive an existing referral with invalid historical values while preserving its recorded details.
+- Insurance regression tests now exercise policy reordering and archiving in the staff member’s selected clinic and check that a rejected legacy edit preserves the deductible and referral history.
+- A legacy chart save now creates the primary policy when staff edit a visit limit or add a referral to existing coverage. Matching entries in current authorization details and history share one record and retain recorded usage. Staff can also add a referral alongside an unchanged older entry that has no ID.
+- Legacy insurance edits validate the resulting carrier and payer type together and reject incorrectly typed form fields before saving the chart. Unknown extension fields are preserved.
+- The visit-limit migration copies valid chart limits onto a uniquely matched active primary policy. Ambiguous or malformed records are skipped. Clearing a migrated limit in the policy editor keeps it cleared for intake.
+- The Core CI reproduction command now includes the workflow's serialized xUnit collection setting.
 
 ### Fixed - MAUI navigation to shared pages
 

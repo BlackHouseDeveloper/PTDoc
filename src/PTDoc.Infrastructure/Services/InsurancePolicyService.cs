@@ -70,7 +70,11 @@ public sealed class InsurancePolicyService(
             throw new ArgumentException("Each authorization can be edited only once per save.");
         foreach (var edit in request.Authorizations)
         {
-            if (edit.Archive && !edit.Id.HasValue) throw new ArgumentException("Only saved entries can be archived.");
+            if (edit.Archive)
+            {
+                if (!edit.Id.HasValue) throw new ArgumentException("Only saved entries can be archived.");
+                continue;
+            }
             ValidateCoverageFields(edit.Values);
             ValidateAnnotations(edit.Values);
         }
@@ -321,6 +325,12 @@ public sealed class InsurancePolicyService(
         var clinicId = tenantContext.GetCurrentClinicId() ?? throw new InvalidOperationException("Select a clinic to access insurance policies.");
         return await db.Patients.FirstOrDefaultAsync(p => p.Id == id && p.ClinicId == clinicId, ct) ?? throw new KeyNotFoundException("Patient not found.");
     }
+    internal static void ValidateCarrier(InsurancePayerType payerType, string? carrier)
+    {
+        if (payerType != InsurancePayerType.SelfPay && string.IsNullOrWhiteSpace(carrier))
+            throw new ArgumentException("Carrier name is required unless the payer type is Self Pay.");
+    }
+
     private static void ValidatePolicy(UpsertInsurancePolicyRequest request)
     {
         if (!Enum.IsDefined(request.CoveragePriority)
@@ -332,8 +342,7 @@ public sealed class InsurancePolicyService(
             && request.EffectiveEndDate.HasValue
             && request.EffectiveStartDate > request.EffectiveEndDate)
             throw new ArgumentException("Policy effective start date must not be after the end date.");
-        if (request.PayerType != InsurancePayerType.SelfPay && string.IsNullOrWhiteSpace(request.CarrierDisplayName))
-            throw new ArgumentException("Carrier name is required unless the payer type is Self Pay.");
+        ValidateCarrier(request.PayerType, request.CarrierDisplayName);
         if (new[]
             {
                 request.DeductibleAmount,

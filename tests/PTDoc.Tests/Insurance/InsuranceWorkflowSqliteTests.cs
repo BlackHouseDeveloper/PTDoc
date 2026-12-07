@@ -128,7 +128,11 @@ public sealed class InsuranceWorkflowSqliteTests
         Assert.True(limitIndex > 0);
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync(migrations[limitIndex - 1]);
-        var patient = new Patient { FirstName = "Synthetic", LastName = "Migration", DateOfBirth = new(1990, 1, 1) };
+        var patient = new Patient
+        {
+            FirstName = "Synthetic", LastName = "Migration", DateOfBirth = new(1990, 1, 1),
+            PayerInfoJson = """{"insuranceCompanyName":"Existing Carrier","totalVisitLimit":"16","visitLimitType":"visits"}"""
+        };
         db.Patients.Add(patient);
         await db.SaveChangesAsync();
         var policyId = Guid.NewGuid();
@@ -141,12 +145,13 @@ public sealed class InsuranceWorkflowSqliteTests
             """);
         await migrator.MigrateAsync(migrations[limitIndex]);
         var policy = await db.PatientInsurancePolicies.SingleAsync();
-        Assert.Null(policy.TotalVisitLimit);
-        Assert.Null(policy.VisitLimitType);
+        Assert.Equal(16m, policy.TotalVisitLimit);
+        Assert.Equal("visits", policy.VisitLimitType);
         Assert.Equal("Existing Carrier", policy.CarrierDisplayName);
         policy.TotalVisitLimit = 20;
         policy.VisitLimitType = "visits";
         db.PatientInsuranceAuthorizations.Add(new() { PatientId = patient.Id, PatientInsurancePolicyId = policy.Id, ReferenceNumber = "EXISTING-AUTH", AuthorizedUnits = 12, UsedUnits = 3, LastModifiedUtc = time, ModifiedByUserId = userId });
+        patient.PayerInfoJson = "{}";
         await db.SaveChangesAsync();
         await migrator.MigrateAsync(migrations[limitIndex - 1]);
         await migrator.MigrateAsync(migrations[limitIndex]);

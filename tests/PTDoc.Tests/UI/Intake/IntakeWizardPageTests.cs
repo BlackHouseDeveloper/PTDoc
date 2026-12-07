@@ -747,9 +747,10 @@ public sealed class IntakeWizardPageTests : TestContext
             InsuranceCompanyName = "Stale",
             MemberOrPolicyNumber = "OLD",
             TotalVisitLimit = "20",
+            PrefilledPrimaryVisitLimitType = "visits",
             MedicalHistoryNotes = "Keep me",
             ProfileSourceRevision = Guid.NewGuid(),
-            ProfilePrefill = new IntakeProfilePrefill { InsuranceCompanyName = "Current", MemberOrPolicyNumber = "NEW", TotalVisitLimit = "30", Fingerprint = "current-offer" }
+            ProfilePrefill = new IntakeProfilePrefill { InsuranceCompanyName = "Current", MemberOrPolicyNumber = "NEW", TotalVisitLimit = "30", VisitLimitType = "units", Fingerprint = "current-offer" }
         };
         var service = CreateIntakeServiceMock(initial);
         IntakeResponseDraft? accepted = null;
@@ -761,6 +762,8 @@ public sealed class IntakeWizardPageTests : TestContext
                 Assert.Equal(initial.ProfileSourceRevision, draft.ProfileSourceRevision);
                 Assert.Equal("Keep me", draft.MedicalHistoryNotes);
                 Assert.Equal("20", draft.TotalVisitLimit);
+                Assert.Equal("visits", draft.PrefilledPrimaryVisitLimitType);
+                draft.PrefilledPrimaryVisitLimitType = omit ? null : "units";
                 draft.TotalVisitLimit = omit ? null : "30";
                 draft.InsuranceCompanyName = omit ? null : "Current";
                 draft.MemberOrPolicyNumber = omit ? null : "NEW";
@@ -773,11 +776,13 @@ public sealed class IntakeWizardPageTests : TestContext
             .ReturnsAsync(() => accepted ?? initial);
         Services.GetRequiredService<NavigationManager>().NavigateTo($"/intake/{patientId}");
         var cut = RenderPage(patientId);
+        Assert.Contains(cut.FindAll("p"), paragraph => paragraph.TextContent.Contains("30 units", StringComparison.Ordinal));
         cut.Find(omit ? "[data-testid='intake-omit-primary']" : "[data-testid='intake-use-primary']").Click();
         cut.WaitForAssertion(() => Assert.Equal(omit ? null : "NEW", GetWizardState(cut).MemberOrPolicyNumber));
         Assert.Equal("Keep me", GetWizardState(cut).MedicalHistoryNotes);
         Assert.Equal(omit, GetWizardState(cut).OmitPrimaryPolicy);
         Assert.Equal(omit ? null : "30", GetWizardState(cut).TotalVisitLimit);
+        Assert.Equal(omit ? null : "units", GetWizardState(cut).PrefilledPrimaryVisitLimitType);
         Assert.Equal(accepted!.ProfileSourceRevision, GetWizardState(cut).ProfileSourceRevision);
     }
 

@@ -978,7 +978,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PT_Creates_DailyNote_WithOverride_PersistsOverrideLogAndAudit()
     {
-        using var clinicFactory = await CreateClinicScopedFactoryAsync();
+        using var clinicFactory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = clinicFactory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PT);
         var patientId = await CreatePatientAsync(client);
@@ -1454,7 +1454,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PT_Creates_Note_Then_Signs_Successfully()
     {
-        using var clinicFactory = await CreateClinicScopedFactoryAsync();
+        using var clinicFactory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = clinicFactory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PT);
         var patientId = await CreatePatientAsync(client);
@@ -1494,7 +1494,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PT_Can_Verify_Signed_Note_Using_Both_Verify_Routes()
     {
-        using var clinicFactory = await CreateClinicScopedFactoryAsync();
+        using var clinicFactory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = clinicFactory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PT);
         var patientId = await CreatePatientAsync(client);
@@ -1534,7 +1534,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PT_Cannot_Update_Signed_Note_And_Response_Points_To_Addendum()
     {
-        using var clinicFactory = await CreateClinicScopedFactoryAsync();
+        using var clinicFactory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = clinicFactory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PT);
         var patientId = await CreatePatientAsync(client);
@@ -1581,7 +1581,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PT_Creates_Structured_Addendum_And_Stored_Content_Is_CanonicalWorkspaceV2()
     {
-        using var clinicFactory = await CreateClinicScopedFactoryAsync();
+        using var clinicFactory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = clinicFactory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PT);
         var patientId = await CreatePatientAsync(client);
@@ -2064,7 +2064,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PTA_Can_Export_PendingCoSign_Note_WithPendingStatus()
     {
-        using var clinicFactory = await CreateClinicScopedFactoryAsync();
+        using var clinicFactory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = clinicFactory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PTA);
         var patientId = await CreatePatientAsync(client);
@@ -2355,7 +2355,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PT_Can_Export_Signed_Note_Returns_Pdf_File()
     {
-        using var clinicFactory = await CreateClinicScopedFactoryAsync();
+        using var clinicFactory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = clinicFactory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PT);
         var patientId = await CreatePatientAsync(client);
@@ -2826,7 +2826,7 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     [Fact]
     public async Task PatientDemographics_SelectedClinicOwnsCreationAndScopesReadAndUpdate()
     {
-        using var factory = await CreateClinicScopedFactoryAsync();
+        using var factory = await _factory.CreateClinicScopedFactoryAsync();
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, Roles.PT);
         var id = await CreatePatientAsync(client);
@@ -2931,23 +2931,6 @@ public sealed class EndToEndWorkflowTests : IClassFixture<PtDocApiFactory>
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
-
-    private async Task<WebApplicationFactory<Program>> CreateClinicScopedFactoryAsync()
-    {
-        // Signing and overrides require a note owned by the actor's selected clinic.
-        // Keep the broad fixture's unscoped legacy scenarios isolated from these flows.
-        var clinicFactory = _factory.WithWebHostBuilder(builder =>
-            builder.ConfigureTestServices(services =>
-            {
-                services.RemoveAll<ITenantContextAccessor>();
-                services.AddScoped<ITenantContextAccessor, HttpTenantContextAccessor>();
-            }));
-        await using var scope = clinicFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        await db.Database.MigrateAsync();
-        await PtDocApiFactory.SeedTestUsersAsync(db);
-        return clinicFactory;
-    }
 
     /// <summary>Creates a patient via the API and returns the new patient ID.</summary>
     internal static async Task<Guid> CreatePatientAsync(HttpClient client)
@@ -3299,6 +3282,21 @@ public sealed class PtDocApiFactory : WebApplicationFactory<Program>, IAsyncLife
         await SeedTestUsersAsync(db);
     }
 
+    internal async Task<WebApplicationFactory<Program>> CreateClinicScopedFactoryAsync()
+    {
+        var clinicFactory = WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<ITenantContextAccessor>();
+                services.AddScoped<ITenantContextAccessor, HttpTenantContextAccessor>();
+            }));
+        await using var scope = clinicFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        await db.Database.MigrateAsync();
+        await SeedTestUsersAsync(db);
+        return clinicFactory;
+    }
+
     /// <summary>Returns an <see cref="HttpClient"/> that sends no authentication headers.</summary>
     public HttpClient CreateUnauthenticatedClient() =>
         CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
@@ -3307,9 +3305,11 @@ public sealed class PtDocApiFactory : WebApplicationFactory<Program>, IAsyncLife
     /// Returns an <see cref="HttpClient"/> that authenticates as a user with the given role.
     /// The <see cref="TestRoleAuthHandler"/> reads <c>X-Test-Role</c> from each request.
     /// </summary>
-    public HttpClient CreateClientWithRole(string role)
+    public HttpClient CreateClientWithRole(string role) => CreateClientWithRole(this, role);
+
+    internal static HttpClient CreateClientWithRole(WebApplicationFactory<Program> factory, string role)
     {
-        var client = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
         client.DefaultRequestHeaders.Add(TestRoleAuthHandler.RoleHeader, role);
         return client;
     }

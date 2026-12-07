@@ -1100,6 +1100,12 @@ public static class IntakeEndpoints
         SetPayerInfoValue(merged, "memberOrPolicyNumber", memberOrPolicyNumber);
         SetPayerInfoValue(merged, "memberIdPolicyNumber", memberOrPolicyNumber);
         SetPayerInfoValue(merged, "groupNumber", groupNumber);
+        if (draft.PrimaryVisitLimitCleared || !string.IsNullOrWhiteSpace(draft.TotalVisitLimit))
+        {
+            SetPayerInfoValue(merged, "totalVisitLimit", TrimOrNull(draft.TotalVisitLimit));
+            if (draft.PrefilledPrimaryVisitLimitType is { } limitType)
+                SetPayerInfoValue(merged, "visitLimitType", limitType);
+        }
         SetPayerInfoValue(merged, "coverageType", coverageType);
         SetPayerInfoValue(merged, "insurancePriority", coverageType);
         SetPayerInfoValue(merged, "secondaryInsuranceCompanyName", secondaryInsuranceCompanyName);
@@ -1181,7 +1187,9 @@ public static class IntakeEndpoints
     }
 
     private static bool HasSubmittedPayerInfo(IntakeResponseDraft draft) =>
-        !string.IsNullOrWhiteSpace(draft.PayerType)
+        draft.PrimaryVisitLimitCleared
+        || !string.IsNullOrWhiteSpace(draft.TotalVisitLimit)
+        || !string.IsNullOrWhiteSpace(draft.PayerType)
         || !string.IsNullOrWhiteSpace(draft.InsuranceCompanyName)
         || !string.IsNullOrWhiteSpace(draft.MemberOrPolicyNumber)
         || !string.IsNullOrWhiteSpace(draft.GroupNumber)

@@ -137,9 +137,13 @@
                             {
                                 <p>Primary: @(profile.InsuranceCompanyName ?? profile.PayerType ?? "None") — @(profile.MemberOrPolicyNumber ?? "No member number")</p>
                                 <p>Type: @(profile.PayerType ?? "Unspecified"); group: @(profile.GroupNumber ?? "None"). Adjuster: @(profile.AdjusterName ?? "None"); phone: @(profile.AdjusterPhone ?? "None"); email: @(profile.AdjusterEmail ?? "None"); fax: @(profile.AdjusterFax ?? "None").</p>
-                                @if (profile.TotalVisitLimit is { } limit)
+                                @if (profile.VisitLimitType == "none")
                                 {
-                                    <p>Policy visit limit: @limit</p>
+                                    <p>No policy visit limit</p>
+                                }
+                                else if (profile.TotalVisitLimit is { } limit)
+                                {
+                                    <p>Policy visit limit: @limit @profile.VisitLimitType</p>
                                 }
                                 @if (profile.PrimaryPolicyAmbiguous)
                                 {
@@ -1101,6 +1105,8 @@
             OmitPrimaryPolicy = state.OmitPrimaryPolicy,
             OmitSecondaryPolicy = state.OmitSecondaryPolicy,
             PrefilledPrimaryPolicyId = state.PrefilledPrimaryPolicyId,
+            PrefilledPrimaryVisitLimitType = state.PrefilledPrimaryVisitLimitType,
+            PrimaryVisitLimitCleared = state.PrimaryVisitLimitCleared,
             PrefilledSecondaryPolicyId = state.PrefilledSecondaryPolicyId,
             PrefilledPrimaryPolicyModifiedUtc = state.PrefilledPrimaryPolicyModifiedUtc,
             PrefilledSecondaryPolicyModifiedUtc = state.PrefilledSecondaryPolicyModifiedUtc,
@@ -1245,6 +1251,8 @@
             OmitPrimaryPolicy = hydratedDraft.OmitPrimaryPolicy,
             OmitSecondaryPolicy = hydratedDraft.OmitSecondaryPolicy,
             PrefilledPrimaryPolicyId = hydratedDraft.PrefilledPrimaryPolicyId,
+            PrefilledPrimaryVisitLimitType = hydratedDraft.PrefilledPrimaryVisitLimitType,
+            PrimaryVisitLimitCleared = hydratedDraft.PrimaryVisitLimitCleared,
             PrefilledSecondaryPolicyId = hydratedDraft.PrefilledSecondaryPolicyId,
             PrefilledPrimaryPolicyModifiedUtc = hydratedDraft.PrefilledPrimaryPolicyModifiedUtc,
             PrefilledSecondaryPolicyModifiedUtc = hydratedDraft.PrefilledSecondaryPolicyModifiedUtc,

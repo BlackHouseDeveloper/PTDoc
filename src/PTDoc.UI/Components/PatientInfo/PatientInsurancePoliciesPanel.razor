@@ -10,14 +10,18 @@
     <div class="insurance-policies">
         <div class="insurance-policies__header">
             <p>Manage each policy with its visit limits, authorizations and referrals. Archived records remain available in history.</p>
-            <button type="button" class="btn btn-outline" @onclick="BeginAdd" disabled="@(isSaving || editing)">Add policy</button>
+            <button type="button" class="btn btn-outline" @onclick="BeginAdd" disabled="@(isSaving || editing || !hasLoadedPolicies || isLoading)">Add policy</button>
         </div>
         @if (!editing && !string.IsNullOrWhiteSpace(error))
         {
             <div class="insurance-policies__state insurance-policies__state--error" role="alert">@error</div>
+            @if (!hasLoadedPolicies && !isLoading)
+            {
+                <button type="button" class="btn btn-outline" @onclick="LoadAsync">Retry loading policies</button>
+            }
         }
         @if (isLoading) { <div class="insurance-policies__state" role="status">Loading insurance policies…</div> }
-        else
+        else if (hasLoadedPolicies)
         {
             <section aria-labelledby="current-insurance-policies-title">
                 <h3 id="current-insurance-policies-title">Current policies</h3>
@@ -137,6 +141,7 @@
 
 @code {
     [Parameter, EditorRequired] public Guid PatientId { get; set; }
+    [Parameter] public EventCallback<Guid> OnPoliciesChanged { get; set; }
     private IDisposable? navigationGuard;
     protected override void OnInitialized() => navigationGuard = Navigation.RegisterLocationChangingHandler(context =>
     {
@@ -147,13 +152,19 @@
         }
         return ValueTask.CompletedTask;
     });
-    public void Dispose() => navigationGuard?.Dispose();
+    public void Dispose()
+    {
+        patientGeneration++;
+        navigationGuard?.Dispose();
+    }
     private List<InsurancePolicyDto> policies = [];
     private UpsertInsurancePolicyRequest draft = new();
     private List<AuthorizationEditor> authorizationEdits = [];
     private decimal? totalVisitLimit;
     private string? visitLimitType;
     private Guid loadedPatientId;
+    private int patientGeneration;
+    private bool hasLoadedPolicies;
     private Guid? editingId;
     private bool editing;
     private bool isLoading = true;
@@ -164,18 +175,30 @@
 
     protected override Task OnParametersSetAsync()
     {
-        if (PatientId == Guid.Empty || PatientId == loadedPatientId) return Task.CompletedTask;
+        if (PatientId == loadedPatientId) return Task.CompletedTask;
         loadedPatientId = PatientId;
+        patientGeneration++;
+        policies.Clear();
+        hasLoadedPolicies = false;
+        isSaving = false;
         CancelEdit();
-        return LoadAsync();
+        return PatientId == Guid.Empty ? Task.CompletedTask : LoadAsync();
     }
 
     private async Task LoadAsync()
     {
+        var generation = patientGeneration;
         isLoading = true;
-        try { policies = [.. await InsurancePolicies.ListAsync(PatientId, true, default)]; error = null; }
-        catch (Exception ex) { error = ex.Message; }
-        finally { isLoading = false; }
+        try
+        {
+            var result = await InsurancePolicies.ListAsync(PatientId, true, default);
+            if (generation != patientGeneration) return;
+            policies = [.. result];
+            hasLoadedPolicies = true;
+            error = null;
+        }
+        catch (Exception ex) { if (generation == patientGeneration) error = ex.Message; }
+        finally { if (generation == patientGeneration) isLoading = false; }
     }
 
     private void BeginAdd()
@@ -215,6 +238,7 @@
     private async Task SaveAsync()
     {
         if (isSaving) return;
+        var generation = patientGeneration;
         isSaving = true;
         error = null;
         try
@@ -230,24 +254,33 @@
                 Policy = draft, TotalVisitLimit = totalVisitLimit, VisitLimitType = visitLimitType,
                 Authorizations = authorizationEdits.Where(entry => entry.IsChanged).Select(entry => entry.Edit).ToList()
             }, default);
+            if (generation != patientGeneration) return;
             // Update from the successful response; a subsequent refresh failure must not
             // misrepresent an already committed save or encourage duplicate insertion.
             policies.RemoveAll(policy => policy.Id == saved.Id);
             policies.Add(saved);
             editing = false;
             ToastService.ShowSuccess("Policy and referral changes saved.");
+            await OnPoliciesChanged.InvokeAsync(PatientId);
         }
-        catch (Exception ex) { error = ex.Message; }
-        finally { isSaving = false; }
+        catch (Exception ex) { if (generation == patientGeneration) error = ex.Message; }
+        finally { if (generation == patientGeneration) isSaving = false; }
     }
 
     private async Task ArchiveAsync(Guid id)
     {
         if (isSaving) return;
+        var generation = patientGeneration;
         isSaving = true;
-        try { await InsurancePolicies.ArchivePolicyAsync(PatientId, id, default); await LoadAsync(); }
-        catch (Exception ex) { error = ex.Message; }
-        finally { isSaving = false; }
+        try
+        {
+            await InsurancePolicies.ArchivePolicyAsync(PatientId, id, default);
+            if (generation != patientGeneration) return;
+            await OnPoliciesChanged.InvokeAsync(PatientId);
+            if (generation == patientGeneration) await LoadAsync();
+        }
+        catch (Exception ex) { if (generation == patientGeneration) error = ex.Message; }
+        finally { if (generation == patientGeneration) isSaving = false; }
     }
 
     private async Task DiscardAsync()

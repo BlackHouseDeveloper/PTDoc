@@ -222,6 +222,41 @@ public sealed class InsurancePolicyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Workflow_ArchivesInvalidHistoricalReferralOnlyWithItsCurrentVersion()
+    {
+        var policy = await service.UpsertPolicyAsync(patient.Id, null, new() { CarrierDisplayName = "Carrier" }, default);
+        var referral = new PatientInsuranceAuthorization
+        {
+            PatientId = patient.Id, ClinicId = clinic, PatientInsurancePolicyId = policy.Id,
+            AuthorizationType = InsuranceAuthorizationType.Referral, AuthorizedUnits = -1,
+            StartDate = new(2025, 3, 1), EndDate = new(2025, 2, 1), LastModifiedUtc = DateTime.UtcNow
+        };
+        db.PatientInsuranceAuthorizations.Add(referral);
+        await db.SaveChangesAsync();
+        var edit = new InsuranceAuthorizationEdit
+        {
+            Id = referral.Id, Archive = true, Values = new()
+            {
+                AuthorizedUnits = referral.AuthorizedUnits, StartDate = referral.StartDate, EndDate = referral.EndDate,
+                ExpectedLastModifiedUtc = referral.LastModifiedUtc.AddDays(-1)
+            }
+        };
+        var request = new SaveInsurancePolicyWorkflowRequest
+        {
+            Policy = new() { CarrierDisplayName = "Carrier", ExpectedLastModifiedUtc = policy.LastModifiedUtc },
+            Authorizations = [edit]
+        };
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.SaveWorkflowAsync(patient.Id, policy.Id, request, default));
+        edit.Values.ExpectedLastModifiedUtc = referral.LastModifiedUtc;
+        await service.SaveWorkflowAsync(patient.Id, policy.Id, request, default);
+        var saved = await db.PatientInsuranceAuthorizations.AsNoTracking().SingleAsync(a => a.Id == referral.Id);
+        Assert.True(saved.IsArchived);
+        Assert.Equal(InsuranceAuthorizationType.Referral, saved.AuthorizationType);
+        Assert.Equal(-1m, saved.AuthorizedUnits);
+        Assert.True(saved.StartDate > saved.EndDate);
+    }
+
+    [Fact]
     public async Task Workflow_DeniesForeignPatient_AndDoesNotAlterExistingPolicy()
     {
         var other = new Patient { ClinicId = Guid.NewGuid(), FirstName = "Foreign", LastName = "Patient", DateOfBirth = new(1990, 1, 1) };
@@ -268,6 +303,31 @@ public sealed class InsurancePolicyServiceTests : IDisposable
         Assert.Equal(2, corrected.UsedUnits);
         Assert.Equal(6, corrected.AuthorizedUnits);
         Assert.Equal(InsuranceAuthorizationStatus.Expired, corrected.Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LegacyHistory_AddsDistinctReferralAlongsideRetainedIdlessEntry(bool prepend)
+    {
+        const string originalRow = """{"recordType":"Referral","referenceNumber":"OLD"}""";
+        const string newRow = """{"entryId":"new","recordType":"Referral","referenceNumber":"NEW"}""";
+        string Payer(string rows) => $$"""{"insuranceCompanyName":"Carrier","authorizationReferralHistory":[{{rows}}]}""";
+        var user = Guid.NewGuid();
+        await IntakeDomainProjection.UpsertPatientRecordAsync(db, patient, Payer(originalRow), null, null, user, default);
+        await db.SaveChangesAsync();
+        var original = await db.PatientInsuranceAuthorizations.SingleAsync();
+        original.UsedUnits = 4;
+        await db.SaveChangesAsync();
+
+        var retained = originalRow.Replace("{", """{"entryId":"assigned-by-form",""");
+        var after = Payer(prepend ? newRow + "," + retained : retained + "," + newRow);
+        await IntakeDomainProjection.UpsertPatientRecordAsync(db, patient, after, null, null, user, default, Payer(originalRow));
+        await db.SaveChangesAsync();
+        var rows = await db.PatientInsuranceAuthorizations.AsNoTracking().ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(4, Assert.Single(rows, row => row.Id == original.Id).UsedUnits);
+        Assert.Equal("NEW", Assert.Single(rows, row => row.Id != original.Id).ReferenceNumber);
     }
 
     [Fact]
@@ -398,7 +458,7 @@ public sealed class InsurancePolicyServiceTests : IDisposable
         await db.SaveChangesAsync();
         Assert.Equal(InsurancePayerType.Tricare, policy.PayerType);
 
-        var edited = aliasOnly.Replace("Self Pay", "Medicare");
+        var edited = """{"providerType":"medicaid","payerType":"Medicare","insuranceCompanyName":"Medicare carrier"}""";
         await IntakeDomainProjection.UpsertPatientRecordAsync(db, patient, edited, null, null, user, default, aliasOnly);
         await db.SaveChangesAsync();
         Assert.Equal(InsurancePayerType.Medicare, (await db.PatientInsurancePolicies.AsNoTracking().SingleAsync()).PayerType);

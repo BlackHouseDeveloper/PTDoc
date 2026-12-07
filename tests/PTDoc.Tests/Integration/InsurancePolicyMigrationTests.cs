@@ -19,12 +19,14 @@ public sealed class InsurancePolicyMigrationTests
         var expected = new[] { "TotalVisitLimit", "VisitLimitType" };
 
         Assert.Equal(expected, migration.UpOperations.OfType<AddColumnOperation>().Select(value => value.Name).Order().ToArray());
-        Assert.All(migration.UpOperations, operation =>
+        Assert.All(migration.UpOperations.Take(2), operation =>
         {
             var added = Assert.IsType<AddColumnOperation>(operation);
             Assert.Equal("PatientInsurancePolicies", added.Table);
             Assert.True(added.IsNullable);
         });
+        var dataOperations = migration.UpOperations.Skip(2).Select(operation => Assert.IsType<SqlOperation>(operation)).ToArray();
+        Assert.Contains(dataOperations, operation => operation.Sql.Contains("UPDATE", StringComparison.Ordinal));
         Assert.Equal(expected, migration.DownOperations.OfType<DropColumnOperation>().Select(value => value.Name).Order().ToArray());
         Assert.All(migration.DownOperations, operation => Assert.Equal("PatientInsurancePolicies", Assert.IsType<DropColumnOperation>(operation).Table));
     }

@@ -622,6 +622,8 @@ public sealed class IntakeService : IIntakeService
         target.EncounterIsReEvaluation = source.EncounterIsReEvaluation;
         target.IntakeFlowVersion = source.IntakeFlowVersion;
         target.PrefilledPrimaryPolicyId = source.PrefilledPrimaryPolicyId;
+        target.PrefilledPrimaryVisitLimitType = source.PrefilledPrimaryVisitLimitType;
+        target.PrimaryVisitLimitCleared = source.PrimaryVisitLimitCleared;
         target.ProfileSourceRevision = source.ProfileSourceRevision;
         target.PrefilledSecondaryPolicyId = source.PrefilledSecondaryPolicyId;
         target.PrefilledPrimaryPolicyModifiedUtc = source.PrefilledPrimaryPolicyModifiedUtc;
@@ -886,6 +888,12 @@ public sealed class IntakeService : IIntakeService
         SetPayerInfoValue(merged, "memberOrPolicyNumber", memberOrPolicyNumber);
         SetPayerInfoValue(merged, "memberIdPolicyNumber", memberOrPolicyNumber);
         SetPayerInfoValue(merged, "groupNumber", groupNumber);
+        if (state.PrimaryVisitLimitCleared || !string.IsNullOrWhiteSpace(state.TotalVisitLimit))
+        {
+            SetPayerInfoValue(merged, "totalVisitLimit", TrimOrNull(state.TotalVisitLimit));
+            if (state.PrefilledPrimaryVisitLimitType is { } limitType)
+                SetPayerInfoValue(merged, "visitLimitType", limitType);
+        }
         SetPayerInfoValue(merged, "coverageType", coverageType);
         SetPayerInfoValue(merged, "insurancePriority", coverageType);
         SetPayerInfoValue(merged, "secondaryInsuranceCompanyName", secondaryInsuranceCompanyName);
@@ -967,7 +975,9 @@ public sealed class IntakeService : IIntakeService
     }
 
     private static bool HasSubmittedPayerInfo(IntakeResponseDraft state) =>
-        !string.IsNullOrWhiteSpace(state.PayerType)
+        state.PrimaryVisitLimitCleared
+        || !string.IsNullOrWhiteSpace(state.TotalVisitLimit)
+        || !string.IsNullOrWhiteSpace(state.PayerType)
         || !string.IsNullOrWhiteSpace(state.InsuranceCompanyName)
         || !string.IsNullOrWhiteSpace(state.MemberOrPolicyNumber)
         || !string.IsNullOrWhiteSpace(state.GroupNumber)

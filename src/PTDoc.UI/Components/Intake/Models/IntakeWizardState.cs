@@ -11,6 +11,8 @@ public sealed class IntakeWizardState
     public IntakeProfilePrefill? PrefilledDemographics { get; set; }
     public bool OmitPrimaryPolicy { get; set; }
     public bool OmitSecondaryPolicy { get; set; }
+    public string? PrefilledPrimaryVisitLimitType { get; set; }
+    public bool PrimaryVisitLimitCleared { get; set; }
     public Guid? PrefilledPrimaryPolicyId { get; set; }
     public Guid? PrefilledSecondaryPolicyId { get; set; }
     public DateTime? PrefilledPrimaryPolicyModifiedUtc { get; set; }

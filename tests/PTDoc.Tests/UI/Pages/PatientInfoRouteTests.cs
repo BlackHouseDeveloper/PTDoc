@@ -885,6 +885,62 @@ public sealed class PatientInfoRouteTests : TestContext
         cut.WaitForAssertion(() => Assert.Equal("Original", cut.Find("#pi-insurance-name").GetAttribute("value")));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorkflowSave_RefreshesCleanPayerFormAndPreservesDirtyDraft(bool dirty)
+    {
+        var patientId = Guid.NewGuid();
+        var originalVersion = DateTime.UtcNow;
+        var savedVersion = originalVersion.AddMinutes(1);
+        PatientResponse Snapshot(DateTime version, string carrier) => new()
+        {
+            Id = patientId, LastModifiedUtc = version, PayerInfoJson = JsonSerializer.Serialize(new { insuranceCompanyName = carrier })
+        };
+        var patientService = new Mock<IPatientService>();
+        patientService.SetupSequence(x => x.GetByIdAsync(patientId, default))
+            .ReturnsAsync(Snapshot(originalVersion, "Original"))
+            .ReturnsAsync(Snapshot(savedVersion, "Refreshed"));
+        patientService.Setup(x => x.UpdateAsync(patientId, It.IsAny<UpdatePatientRequest>(), default))
+            .ReturnsAsync(Snapshot(savedVersion.AddMinutes(1), "Edited"));
+        var insurance = new Mock<IInsurancePolicyService>();
+        insurance.Setup(x => x.ListAsync(patientId, true, default)).ReturnsAsync([]);
+        insurance.Setup(x => x.SaveWorkflowAsync(patientId, null, It.IsAny<SaveInsurancePolicyWorkflowRequest>(), default))
+            .ReturnsAsync(new InsurancePolicyDto { Id = Guid.NewGuid(), PatientId = patientId, CarrierDisplayName = "Workflow carrier" });
+        Services.AddSingleton(insurance.Object);
+        Services.AddSingleton(patientService.Object);
+        Services.AddSingleton<IToastService, ToastService>();
+        var cut = RenderComponent<PatientInfoPage>(p => p.Add(c => c.Id, patientId.ToString()));
+        if (dirty) cut.Find("#pi-insurance-name").Input("Edited");
+        cut.FindAll("button").Single(b => b.TextContent == "Add policy").Click();
+        cut.Find("input[list='insurance-carrier-options']").Input("Workflow carrier");
+        cut.FindAll("button").Single(b => b.TextContent == "Save policy and referrals").Click();
+        cut.WaitForAssertion(() => Assert.Equal(dirty ? "Edited" : "Refreshed", cut.Find("#pi-insurance-name").GetAttribute("value")));
+        if (!dirty) cut.Find("#pi-insurance-name").Input("Edited");
+        cut.Find("button[aria-label='Save Changes']").Click();
+        patientService.Verify(x => x.UpdateAsync(patientId, It.Is<UpdatePatientRequest>(r =>
+            r.ExpectedLastModifiedUtc == (dirty ? originalVersion : savedVersion)), default), Times.Once);
+    }
+
+    [Fact]
+    public async Task SwitchingPatientRoute_ClearsLegacyCoverageWhileLoadingNextChart()
+    {
+        var first = new PatientResponse { Id = Guid.NewGuid(), PayerInfoJson = """{"insuranceCompanyName":"First carrier"}""" };
+        var second = new PatientResponse { Id = Guid.NewGuid(), PayerInfoJson = """{"insuranceCompanyName":"Second carrier"}""" };
+        var pending = new TaskCompletionSource<PatientResponse?>();
+        var patients = new Mock<IPatientService>();
+        patients.Setup(x => x.GetByIdAsync(first.Id, default)).ReturnsAsync(first);
+        patients.Setup(x => x.GetByIdAsync(second.Id, default)).Returns(pending.Task);
+        Services.AddSingleton(patients.Object);
+        Services.AddSingleton<IToastService, ToastService>();
+        var cut = RenderComponent<PatientInfoPage>(p => p.Add(c => c.Id, first.Id.ToString()));
+        Assert.Equal("First carrier", cut.Find("#pi-insurance-name").GetAttribute("value"));
+        cut.SetParametersAndRender(p => p.Add(c => c.Id, second.Id.ToString()));
+        Assert.Empty(cut.FindAll("#pi-insurance-name"));
+        await cut.InvokeAsync(() => pending.SetResult(second));
+        cut.WaitForAssertion(() => Assert.Equal("Second carrier", cut.Find("#pi-insurance-name").GetAttribute("value")));
+    }
+
     [Fact]
     public void NewPatient_UsesPolicyEditorWithoutDuplicateEmptyLegacyForm()
     {

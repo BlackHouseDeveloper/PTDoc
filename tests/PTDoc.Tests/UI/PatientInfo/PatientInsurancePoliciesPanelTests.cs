@@ -15,6 +15,34 @@ namespace PTDoc.Tests.UI.PatientInfo;
 public sealed class PatientInsurancePoliciesPanelTests : TestContext
 {
     [Fact]
+    public async Task SwitchingPatients_DiscardsCachedPoliciesAndLateLoadResults()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var third = Guid.NewGuid();
+        var pending = new TaskCompletionSource<IReadOnlyList<InsurancePolicyDto>>();
+        var insurance = new Mock<IInsurancePolicyService>(MockBehavior.Strict);
+        insurance.Setup(x => x.ListAsync(first, true, default)).ReturnsAsync([new() { MemberOrPolicyNumber = "FIRST-MEMBER" }]);
+        insurance.Setup(x => x.ListAsync(second, true, default)).Returns(pending.Task);
+        insurance.Setup(x => x.ListAsync(third, true, default)).ThrowsAsync(new HttpRequestException("Policies unavailable"));
+        Services.AddSingleton(insurance.Object);
+        Services.AddSingleton<IIntakeReferenceDataCatalogService, IntakeReferenceDataCatalogService>();
+        Services.AddSingleton<IToastService, ToastService>();
+
+        var cut = RenderComponent<PatientInsurancePoliciesPanel>(p => p.Add(c => c.PatientId, first));
+        Assert.Contains("FIRST-MEMBER", cut.Markup);
+        cut.SetParametersAndRender(p => p.Add(c => c.PatientId, second));
+        cut.SetParametersAndRender(p => p.Add(c => c.PatientId, third));
+        Assert.Equal("Policies unavailable", cut.Find("[role=alert]").TextContent);
+        Assert.DoesNotContain("FIRST-MEMBER", cut.Markup);
+
+        await cut.InvokeAsync(() => pending.SetResult([new() { MemberOrPolicyNumber = "SECOND-MEMBER" }]));
+        Assert.Equal("Policies unavailable", cut.Find("[role=alert]").TextContent);
+        Assert.Empty(cut.FindAll("#current-insurance-policies-title"));
+        Assert.DoesNotContain("SECOND-MEMBER", cut.Markup);
+    }
+
+    [Fact]
     public void Tricare_RendersAndSurvivesPolicyEditing()
     {
         var patientId = Guid.NewGuid();

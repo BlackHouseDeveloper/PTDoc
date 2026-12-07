@@ -1,6 +1,7 @@
 using PTDoc.Application.Services;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace PTDoc.Application.Intake;
 
@@ -33,6 +34,8 @@ public sealed class IntakeProfilePrefill
     public string? GroupNumber { get; set; }
     public string? PayerType { get; set; }
     public string? TotalVisitLimit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? VisitLimitType { get; set; }
     public string? SecondaryInsuranceCompanyName { get; set; }
     public string? SecondaryMemberOrPolicyNumber { get; set; }
     public string? SecondaryGroupNumber { get; set; }
@@ -59,6 +62,7 @@ public sealed class IntakeProfilePrefill
                 && string.IsNullOrWhiteSpace(draft.AdjusterEmail) && string.IsNullOrWhiteSpace(draft.AdjusterFax)
                 && (!string.IsNullOrWhiteSpace(InsuranceCompanyName) || !string.IsNullOrWhiteSpace(MemberOrPolicyNumber)
                     || !string.IsNullOrWhiteSpace(GroupNumber) || !string.IsNullOrWhiteSpace(PayerType) || !string.IsNullOrWhiteSpace(TotalVisitLimit)
+                    || (!string.IsNullOrWhiteSpace(VisitLimitType) && VisitLimitType != draft.PrefilledPrimaryVisitLimitType)
                     || !string.IsNullOrWhiteSpace(AdjusterName) || !string.IsNullOrWhiteSpace(AdjusterPhone)
                     || !string.IsNullOrWhiteSpace(AdjusterEmail) || !string.IsNullOrWhiteSpace(AdjusterFax))
             || !draft.OmitSecondaryPolicy && !SecondaryPolicyAmbiguous && string.IsNullOrWhiteSpace(draft.SecondaryInsuranceCompanyName)
@@ -117,6 +121,8 @@ public sealed class IntakeProfilePrefill
             "adjusterPhone",
             "adjusterEmail",
             "adjusterFax",
+            "primaryVisitLimitCleared",
+            "prefilledPrimaryVisitLimitType",
             "prefilledPrimaryPolicyId",
             "prefilledSecondaryPolicyId",
             "prefilledPrimaryPolicyModifiedUtc",
@@ -141,6 +147,8 @@ public sealed class IntakeProfilePrefill
     {
         // Older drafts remain editable until explicit reconciliation changes their sources.
         draft.ProfileSourceRevision = null;
+        draft.PrimaryVisitLimitCleared = false;
+        draft.PrefilledPrimaryVisitLimitType = VisitLimitType;
         draft.PrefilledDemographics = JsonSerializer.Deserialize<IntakeProfilePrefill>(JsonSerializer.Serialize(this));
         draft.PrefilledPrimaryPolicyId = PrimaryPolicyId;
         draft.PrefilledSecondaryPolicyId = SecondaryPolicyId;
@@ -196,6 +204,8 @@ public sealed class IntakeProfilePrefill
             draft.GroupNumber = GroupNumber;
             draft.PayerType = PayerType;
             draft.TotalVisitLimit = TotalVisitLimit;
+            draft.PrimaryVisitLimitCleared = false;
+            draft.PrefilledPrimaryVisitLimitType = VisitLimitType;
             draft.AdjusterName = AdjusterName;
             draft.AdjusterPhone = AdjusterPhone;
             draft.AdjusterEmail = AdjusterEmail;
