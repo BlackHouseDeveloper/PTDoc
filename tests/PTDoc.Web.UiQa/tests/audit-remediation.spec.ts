@@ -221,11 +221,14 @@ test.describe('PTDoc audit remediation QA', () => {
       await expect(page).toHaveURL(new RegExp(`\\/patient\\/[^?]+\\?tab=${tabName.toLowerCase()}$`));
     }
 
-    const insurance = page.getByTestId('patient-profile-tab-insurance-authorization');
-    await expect(insurance).toHaveAttribute('href', /\/patient\/[^/]+\/info$/);
-
     const newNoteHref = await startNewNote.getAttribute('href');
     expect(newNoteHref).not.toBeNull();
+    const insurance = page.getByRole('link', { name: 'Open Insurance and Authorization page', exact: true });
+    await expect(insurance).toHaveCount(1);
+    await expect(insurance).toHaveAttribute('href', new URL(page.url()).pathname + '/info');
+    await insurance.click();
+    await expect(page.getByRole('heading', { name: 'Insurance Policies', exact: true })).toBeVisible();
+
     await gotoInteractive(page, newNoteHref!);
     await expect(page.getByTestId('patient-note-type-chooser')).toBeVisible();
     await page.getByRole('button', { name: 'Evaluation Note' }).click();

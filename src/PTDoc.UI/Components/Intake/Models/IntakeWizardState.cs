@@ -11,6 +11,8 @@ public sealed class IntakeWizardState
     public IntakeProfilePrefill? PrefilledDemographics { get; set; }
     public bool OmitPrimaryPolicy { get; set; }
     public bool OmitSecondaryPolicy { get; set; }
+    public string? PrefilledPrimaryVisitLimitType { get; set; }
+    public bool PrimaryVisitLimitCleared { get; set; }
     public Guid? PrefilledPrimaryPolicyId { get; set; }
     public Guid? PrefilledSecondaryPolicyId { get; set; }
     public DateTime? PrefilledPrimaryPolicyModifiedUtc { get; set; }
@@ -75,6 +77,7 @@ public sealed class IntakeWizardState
     public string? InsuranceCompanyName { get; set; }
     public string? MemberOrPolicyNumber { get; set; }
     public string? GroupNumber { get; set; }
+    public string? TotalVisitLimit { get; set; }
     public string? PayerType { get; set; }
     public string? InsuranceCoverageType { get; set; }
     public string? SecondaryInsuranceCompanyName { get; set; }

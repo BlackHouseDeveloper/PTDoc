@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PTDoc.Application.Intake;
@@ -51,6 +52,7 @@ public static class IntakeProfilePrefillReader
             .Where(p => p.PatientId == patientId && p.ClinicId == clinicId)
             .Select(p => p.CoveragePriority).Distinct().ToListAsync(cancellationToken);
         IntakeResponseDraft legacy;
+        string? legacyLimitType = null;
         try
         {
             legacy = JsonSerializer.Deserialize<IntakeResponseDraft>(patient.PayerInfoJson,
@@ -58,6 +60,7 @@ public static class IntakeProfilePrefillReader
             using var json = JsonDocument.Parse(patient.PayerInfoJson);
             if (json.RootElement.ValueKind == JsonValueKind.Object)
             {
+                legacyLimitType = ReadAlias(json.RootElement, "visitLimitType")?.Trim();
                 legacy.MemberOrPolicyNumber ??= ReadAlias(json.RootElement, "memberIdPolicyNumber");
                 legacy.SecondaryMemberOrPolicyNumber ??= ReadAlias(json.RootElement, "secondaryMemberIdPolicyNumber");
                 legacy.PayerType ??= ReadAlias(json.RootElement, "providerType");
@@ -75,6 +78,8 @@ public static class IntakeProfilePrefillReader
             profile.InsuranceCompanyName = p.CarrierDisplayName;
             profile.MemberOrPolicyNumber = p.MemberOrPolicyNumber;
             profile.GroupNumber = p.GroupNumber;
+            profile.VisitLimitType = p.VisitLimitType;
+            profile.TotalVisitLimit = p.TotalVisitLimit?.ToString("G29", CultureInfo.InvariantCulture);
             profile.PayerType = p.PayerType switch
             {
                 InsurancePayerType.WorkersCompensation => "Workers' Compensation",
@@ -95,14 +100,21 @@ public static class IntakeProfilePrefillReader
             profile.InsuranceCompanyName = legacy.InsuranceCompanyName;
             profile.MemberOrPolicyNumber = legacy.MemberOrPolicyNumber;
             profile.GroupNumber = legacy.GroupNumber;
+            profile.TotalVisitLimit = legacy.TotalVisitLimit;
+            profile.VisitLimitType = legacyLimitType;
             profile.PayerType = legacy.PayerType;
             profile.AdjusterName = legacy.AdjusterName;
             profile.AdjusterPhone = legacy.AdjusterPhone;
             profile.AdjusterEmail = legacy.AdjusterEmail;
             profile.AdjusterFax = legacy.AdjusterFax;
-            profile.PrimaryLegacyPayerFingerprint = LegacyFingerprint(legacy.InsuranceCompanyName,
-                legacy.MemberOrPolicyNumber, legacy.GroupNumber, legacy.PayerType,
-                legacy.AdjusterName, legacy.AdjusterPhone, legacy.AdjusterEmail, legacy.AdjusterFax);
+            List<string?> sourceFields = [legacy.InsuranceCompanyName, legacy.MemberOrPolicyNumber, legacy.GroupNumber,
+                legacy.PayerType, legacy.AdjusterName, legacy.AdjusterPhone, legacy.AdjusterEmail, legacy.AdjusterFax];
+            // Keep legacy fingerprints stable when the type is absent. With a type, reserve
+            // the amount's position even when there is no amount (for example, "none").
+            if (!string.IsNullOrWhiteSpace(legacy.TotalVisitLimit) || !string.IsNullOrWhiteSpace(legacyLimitType))
+                sourceFields.Add(legacy.TotalVisitLimit);
+            if (!string.IsNullOrWhiteSpace(legacyLimitType)) sourceFields.Add(legacyLimitType);
+            profile.PrimaryLegacyPayerFingerprint = LegacyFingerprint(sourceFields.ToArray());
         }
         var secondary = policies.Where(p => p.CoveragePriority == InsuranceCoveragePriority.Secondary).ToArray();
         if (secondary.Length == 1)

@@ -226,7 +226,7 @@ public sealed class PatientInfoRouteTests : TestContext
         var payerInfoJson = JsonSerializer.Serialize(new
         {
             insuranceCompanyName = "Primary Health",
-            memberIdPolicyNumber = "PRI-123",
+            memberOrPolicyNumber = "PRI-123",
             secondaryInsuranceCompanyName = "Secondary Health",
             secondaryMemberOrPolicyNumber = "SEC-123",
             secondaryGroupNumber = "SEC-GRP",
@@ -263,6 +263,7 @@ public sealed class PatientInfoRouteTests : TestContext
         cut.WaitForAssertion(() =>
         {
             Assert.Contains("Secondary Health", cut.Markup, StringComparison.Ordinal);
+            Assert.Equal("PRI-123", cut.Find("#pi-member-id").GetAttribute("value"));
             Assert.Contains("SEC-123", cut.Markup, StringComparison.Ordinal);
             Assert.Contains("Alex Adjuster", cut.Markup, StringComparison.Ordinal);
             Assert.Contains("Fax: 555-0201", cut.Find("#pi-case-manager").TextContent, StringComparison.Ordinal);
@@ -280,6 +281,8 @@ public sealed class PatientInfoRouteTests : TestContext
         Assert.Equal("555-0200", root.GetProperty("adjusterPhone").GetString());
         Assert.Equal("adjuster@example.com", root.GetProperty("adjusterEmail").GetString());
         Assert.Equal("555-0201", root.GetProperty("adjusterFax").GetString());
+        Assert.Equal("PRI-123", root.GetProperty("memberIdPolicyNumber").GetString());
+        Assert.Equal("PRI-123", root.GetProperty("memberOrPolicyNumber").GetString());
         Assert.Equal("SEC-123", root.GetProperty("secondaryMemberIdPolicyNumber").GetString());
         Assert.Equal("SEC-123", root.GetProperty("secondaryMemberOrPolicyNumber").GetString());
         Assert.Equal("SEC-GRP", root.GetProperty("secondaryGroupNumber").GetString());
@@ -287,14 +290,17 @@ public sealed class PatientInfoRouteTests : TestContext
     }
 
     [Fact]
-    public void Save_PersistsEditedCaseManagerAdjusterContactInfo()
+    public void Save_PreservesPreviousAdjusterContactWithoutDuplicateEntry()
     {
         var patientId = Guid.NewGuid();
         var payerInfoJson = JsonSerializer.Serialize(new
         {
             insuranceCompanyName = "Primary Health",
             adjusterName = "Alex Adjuster",
-            adjusterPhone = "555-0200"
+            adjusterPhone = "555-0200",
+            caseManagerAdjusterContactInfo = "Call Alex before re-auth submission.",
+            authorizationReferralHistory = new[] { new { entryId = "stable", recordType = "Referral", futureField = new { source = "historical evidence" } } },
+            futureCoverageEvidence = new { source = "preserve-me" }
         }, SerializerOptions);
         UpdatePatientRequest? capturedRequest = null;
 
@@ -322,9 +328,10 @@ public sealed class PatientInfoRouteTests : TestContext
             .Add(component => component.Id, patientId.ToString()));
 
         cut.WaitForAssertion(() =>
-            Assert.Contains("Alex Adjuster", cut.Find("#pi-case-manager").TextContent, StringComparison.Ordinal));
+            Assert.Contains("Call Alex", cut.Find("#pi-case-manager").TextContent, StringComparison.Ordinal));
 
-        cut.Find("#pi-case-manager").Input("Call Alex before re-auth submission.");
+        Assert.Empty(cut.FindAll("textarea#pi-case-manager"));
+        cut.Find("#pi-insurance-name").Input("Corrected Primary Health");
         cut.Find("button[aria-label='Save Changes']").Click();
 
         cut.WaitForAssertion(() => Assert.NotNull(capturedRequest?.PayerInfoJson));
@@ -333,16 +340,22 @@ public sealed class PatientInfoRouteTests : TestContext
         Assert.Equal(
             "Call Alex before re-auth submission.",
             savedPayerInfo.RootElement.GetProperty("caseManagerAdjusterContactInfo").GetString());
+        Assert.Equal("historical evidence", savedPayerInfo.RootElement.GetProperty("authorizationReferralHistory")[0].GetProperty("futureField").GetProperty("source").GetString());
+        Assert.Equal("preserve-me", savedPayerInfo.RootElement.GetProperty("futureCoverageEvidence").GetProperty("source").GetString());
     }
 
-    [Fact]
-    public void Save_NormalizesLegacyPayerDisplayValuesAndSkipsBlankFaxLabel()
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("Medicare", false)]
+    [InlineData("Medicare", true)]
+    public void Save_NormalizesLegacyPayerDisplayValuesAndSkipsBlankFaxLabel(string? canonical, bool editType)
     {
         var patientId = Guid.NewGuid();
         var payerInfoJson = JsonSerializer.Serialize(new
         {
             insuranceCompanyName = "Primary Health",
             providerType = "Commercial",
+            payerType = canonical,
             insurancePriority = "Primary",
             caseManagerAdjusterContactInfo = "   ",
             adjusterName = " Alex Adjuster ",
@@ -377,13 +390,14 @@ public sealed class PatientInfoRouteTests : TestContext
 
         cut.WaitForAssertion(() =>
         {
-            Assert.Equal("commercial", cut.Find("#pi-provider-type").GetAttribute("value"));
+            Assert.Equal(canonical is null ? "commercial" : "medicare", cut.Find("#pi-provider-type").GetAttribute("value"));
             Assert.Equal("primary", cut.Find("#pi-insurance-priority").GetAttribute("value"));
             Assert.Contains("Alex Adjuster", cut.Find("#pi-case-manager").TextContent, StringComparison.Ordinal);
             Assert.DoesNotContain("Fax:", cut.Find("#pi-case-manager").TextContent, StringComparison.Ordinal);
         });
 
-        cut.Find("#pi-case-manager").Input("   ");
+        Assert.Empty(cut.FindAll("textarea#pi-case-manager"));
+        if (editType) cut.Find("#pi-provider-type").Change("workers_comp");
         cut.Find("#pi-insurance-name").Input("Updated Primary Health");
         cut.Find("button[aria-label='Save Changes']").Click();
 
@@ -391,7 +405,8 @@ public sealed class PatientInfoRouteTests : TestContext
 
         using var savedPayerInfo = JsonDocument.Parse(capturedRequest!.PayerInfoJson!);
         var root = savedPayerInfo.RootElement;
-        Assert.Equal("commercial", root.GetProperty("providerType").GetString());
+        Assert.Equal(editType ? "workers_comp" : canonical is null ? "commercial" : "medicare", root.GetProperty("providerType").GetString());
+        if (canonical is not null) Assert.Equal(editType ? "Workers' Compensation" : canonical, root.GetProperty("payerType").GetString());
         Assert.Equal("primary", root.GetProperty("insurancePriority").GetString());
         Assert.Equal("Alex Adjuster", root.GetProperty("adjusterName").GetString());
         Assert.Equal("555-0200", root.GetProperty("adjusterPhone").GetString());
@@ -493,7 +508,7 @@ public sealed class PatientInfoRouteTests : TestContext
             FirstName = "Beta",
             LastName = "Patient",
             DateOfBirth = new DateTime(1990, 1, 1),
-            PayerInfoJson = "{}"
+            PayerInfoJson = """{"legacyRecord":true}"""
         };
 
         var patientService = new Mock<IPatientService>(MockBehavior.Strict);
@@ -537,7 +552,7 @@ public sealed class PatientInfoRouteTests : TestContext
             FirstName = "Beta",
             LastName = "Patient",
             DateOfBirth = new DateTime(1990, 1, 1),
-            PayerInfoJson = "{}"
+            PayerInfoJson = """{"legacyRecord":true}"""
         };
 
         var patientService = new Mock<IPatientService>(MockBehavior.Strict);
@@ -578,7 +593,7 @@ public sealed class PatientInfoRouteTests : TestContext
             FirstName = "Beta",
             LastName = "Patient",
             DateOfBirth = new DateTime(1990, 1, 1),
-            PayerInfoJson = "{}"
+            PayerInfoJson = """{"legacyRecord":true}"""
         };
 
         var patientService = new Mock<IPatientService>(MockBehavior.Strict);
@@ -625,7 +640,7 @@ public sealed class PatientInfoRouteTests : TestContext
                 FirstName = "Beta",
                 LastName = "Patient",
                 DateOfBirth = new DateTime(1990, 1, 1),
-                PayerInfoJson = "{}"
+                PayerInfoJson = """{"legacyRecord":true}"""
             };
 
             var patientService = new Mock<IPatientService>(MockBehavior.Strict);
@@ -668,7 +683,7 @@ public sealed class PatientInfoRouteTests : TestContext
             FirstName = "Beta",
             LastName = "Patient",
             DateOfBirth = new DateTime(1990, 1, 1),
-            PayerInfoJson = "{}"
+            PayerInfoJson = """{"legacyRecord":true}"""
         };
 
         var patientService = new Mock<IPatientService>(MockBehavior.Strict);
@@ -748,7 +763,7 @@ public sealed class PatientInfoRouteTests : TestContext
             FirstName = "Beta",
             LastName = "Patient",
             DateOfBirth = new DateTime(1990, 1, 1),
-            PayerInfoJson = "{}"
+            PayerInfoJson = """{"legacyRecord":true}"""
         };
 
         var patientService = new Mock<IPatientService>(MockBehavior.Strict);
@@ -798,7 +813,7 @@ public sealed class PatientInfoRouteTests : TestContext
                 FirstName = "Beta",
                 LastName = "Patient",
                 DateOfBirth = new DateTime(1990, 1, 1),
-                PayerInfoJson = "{}"
+                PayerInfoJson = """{"legacyRecord":true}"""
             };
 
             var patientService = new Mock<IPatientService>(MockBehavior.Strict);
@@ -838,4 +853,107 @@ public sealed class PatientInfoRouteTests : TestContext
             CultureInfo.CurrentUICulture = originalUICulture;
         }
     }
+    [Fact]
+    public void LegacySave_UsesLoadedPatientVersion_AndKeepsEditsOnConflict()
+    {
+        var patient = new PatientResponse
+        {
+            Id = Guid.NewGuid(),
+            FirstName = "Synthetic",
+            LastName = "Legacy",
+            LastModifiedUtc = DateTime.UtcNow,
+            PayerInfoJson = """{"insuranceCompanyName":"Original"}"""
+        };
+        var patientService = new Mock<IPatientService>();
+        patientService.Setup(x => x.GetByIdAsync(patient.Id, It.IsAny<CancellationToken>())).ReturnsAsync(patient);
+        UpdatePatientRequest? captured = null;
+        patientService.Setup(x => x.UpdateAsync(patient.Id, It.IsAny<UpdatePatientRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, UpdatePatientRequest, CancellationToken>((_, value, _) => captured = value)
+            .ThrowsAsync(new HttpRequestException("Conflict", null, System.Net.HttpStatusCode.Conflict));
+        Services.AddSingleton(patientService.Object);
+        Services.AddSingleton<IToastService, ToastService>();
+        var cut = RenderComponent<PatientInfoPage>(parameters => parameters.Add(c => c.Id, patient.Id.ToString()));
+        cut.Find("#pi-insurance-name").Input("Retained edit");
+        cut.Find("button[aria-label='Save Changes']").Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal(patient.LastModifiedUtc, captured!.ExpectedLastModifiedUtc);
+            Assert.Contains("Your edits are still here", cut.Find(".pi-save-error").TextContent);
+            Assert.Equal("Retained edit", cut.Find("#pi-insurance-name").GetAttribute("value"));
+        });
+        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Discard changes and reload").Click();
+        cut.WaitForAssertion(() => Assert.Equal("Original", cut.Find("#pi-insurance-name").GetAttribute("value")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorkflowSave_RefreshesCleanPayerFormAndPreservesDirtyDraft(bool dirty)
+    {
+        var patientId = Guid.NewGuid();
+        var originalVersion = DateTime.UtcNow;
+        var savedVersion = originalVersion.AddMinutes(1);
+        PatientResponse Snapshot(DateTime version, string carrier) => new()
+        {
+            Id = patientId,
+            LastModifiedUtc = version,
+            PayerInfoJson = JsonSerializer.Serialize(new { insuranceCompanyName = carrier })
+        };
+        var patientService = new Mock<IPatientService>();
+        patientService.SetupSequence(x => x.GetByIdAsync(patientId, default))
+            .ReturnsAsync(Snapshot(originalVersion, "Original"))
+            .ReturnsAsync(Snapshot(savedVersion, "Refreshed"));
+        patientService.Setup(x => x.UpdateAsync(patientId, It.IsAny<UpdatePatientRequest>(), default))
+            .ReturnsAsync(Snapshot(savedVersion.AddMinutes(1), "Edited"));
+        var insurance = new Mock<IInsurancePolicyService>();
+        insurance.Setup(x => x.ListAsync(patientId, true, default)).ReturnsAsync([]);
+        insurance.Setup(x => x.SaveWorkflowAsync(patientId, null, It.IsAny<SaveInsurancePolicyWorkflowRequest>(), default))
+            .ReturnsAsync(new InsurancePolicyDto { Id = Guid.NewGuid(), PatientId = patientId, CarrierDisplayName = "Workflow carrier" });
+        Services.AddSingleton(insurance.Object);
+        Services.AddSingleton(patientService.Object);
+        Services.AddSingleton<IToastService, ToastService>();
+        var cut = RenderComponent<PatientInfoPage>(p => p.Add(c => c.Id, patientId.ToString()));
+        if (dirty) cut.Find("#pi-insurance-name").Input("Edited");
+        cut.FindAll("button").Single(b => b.TextContent == "Add policy").Click();
+        cut.Find("input[list='insurance-carrier-options']").Input("Workflow carrier");
+        cut.FindAll("button").Single(b => b.TextContent == "Save policy and referrals").Click();
+        cut.WaitForAssertion(() => Assert.Equal(dirty ? "Edited" : "Refreshed", cut.Find("#pi-insurance-name").GetAttribute("value")));
+        if (!dirty) cut.Find("#pi-insurance-name").Input("Edited");
+        cut.Find("button[aria-label='Save Changes']").Click();
+        patientService.Verify(x => x.UpdateAsync(patientId, It.Is<UpdatePatientRequest>(r =>
+            r.ExpectedLastModifiedUtc == (dirty ? originalVersion : savedVersion)), default), Times.Once);
+    }
+
+    [Fact]
+    public async Task SwitchingPatientRoute_ClearsLegacyCoverageWhileLoadingNextChart()
+    {
+        var first = new PatientResponse { Id = Guid.NewGuid(), PayerInfoJson = """{"insuranceCompanyName":"First carrier"}""" };
+        var second = new PatientResponse { Id = Guid.NewGuid(), PayerInfoJson = """{"insuranceCompanyName":"Second carrier"}""" };
+        var pending = new TaskCompletionSource<PatientResponse?>();
+        var patients = new Mock<IPatientService>();
+        patients.Setup(x => x.GetByIdAsync(first.Id, default)).ReturnsAsync(first);
+        patients.Setup(x => x.GetByIdAsync(second.Id, default)).Returns(pending.Task);
+        Services.AddSingleton(patients.Object);
+        Services.AddSingleton<IToastService, ToastService>();
+        var cut = RenderComponent<PatientInfoPage>(p => p.Add(c => c.Id, first.Id.ToString()));
+        Assert.Equal("First carrier", cut.Find("#pi-insurance-name").GetAttribute("value"));
+        cut.SetParametersAndRender(p => p.Add(c => c.Id, second.Id.ToString()));
+        Assert.Empty(cut.FindAll("#pi-insurance-name"));
+        await cut.InvokeAsync(() => pending.SetResult(second));
+        cut.WaitForAssertion(() => Assert.Equal("Second carrier", cut.Find("#pi-insurance-name").GetAttribute("value")));
+    }
+
+    [Fact]
+    public void NewPatient_UsesPolicyEditorWithoutDuplicateEmptyLegacyForm()
+    {
+        var patient = new PatientResponse { Id = Guid.NewGuid(), FirstName = "Synthetic", LastName = "New", PayerInfoJson = "{}" };
+        var service = new Mock<IPatientService>();
+        service.Setup(x => x.GetByIdAsync(patient.Id, It.IsAny<CancellationToken>())).ReturnsAsync(patient);
+        Services.AddSingleton(service.Object);
+        Services.AddSingleton<IToastService, ToastService>();
+        var cut = RenderComponent<PatientInfoPage>(parameters => parameters.Add(c => c.Id, patient.Id.ToString()));
+        Assert.Empty(cut.FindAll("#pi-insurance-name"));
+        Assert.Single(cut.FindAll("button").Where(b => b.TextContent.Trim() == "Add policy"));
+    }
+
 }

@@ -497,7 +497,7 @@ public sealed class IntakeServiceTests : IDisposable
         var incoming = new System.Text.Json.Nodes.JsonObject { ["customAnswer"] = "keep" };
         string[] fields =
         [
-            "profileSourceRevision",
+            "profileSourceRevision", "primaryVisitLimitCleared", "prefilledPrimaryVisitLimitType",
             "prefilledPrimaryPolicyId", "prefilledSecondaryPolicyId",
             "prefilledPrimaryPolicyModifiedUtc", "prefilledSecondaryPolicyModifiedUtc",
             "profilePrefillSourceModifiedUtc", "prefilledDemographics", "omitPrimaryPolicy", "omitSecondaryPolicy"
@@ -531,7 +531,7 @@ public sealed class IntakeServiceTests : IDisposable
         patient.AddressLine1 = "100 Fixture Lane";
         patient.EmergencyContactName = "Fixture Contact";
         patient.EmergencyContactPhone = "555-0108";
-        var primary = new PatientInsurancePolicy { PatientId = patient.Id, ClinicId = _clinicId, CarrierDisplayName = "Primary Fixture", MemberOrPolicyNumber = "PRIMARY-7", CoveragePriority = InsuranceCoveragePriority.Primary };
+        var primary = new PatientInsurancePolicy { PatientId = patient.Id, ClinicId = _clinicId, CarrierDisplayName = "Primary Fixture", MemberOrPolicyNumber = "PRIMARY-7", TotalVisitLimit = 12.5m, VisitLimitType = "units", CoveragePriority = InsuranceCoveragePriority.Primary };
         var secondary = new PatientInsurancePolicy { PatientId = patient.Id, ClinicId = _clinicId, CarrierDisplayName = "Secondary Fixture", MemberOrPolicyNumber = "SECONDARY-7", CoveragePriority = InsuranceCoveragePriority.Secondary };
         _context.Patients.Add(patient);
         _context.PatientInsurancePolicies.AddRange(secondary, primary);
@@ -541,6 +541,8 @@ public sealed class IntakeServiceTests : IDisposable
         Assert.Equal(patient.Phone, created.PhoneNumber);
         Assert.Equal(patient.AddressLine1, created.AddressLine1);
         Assert.Equal(primary.MemberOrPolicyNumber, created.MemberOrPolicyNumber);
+        Assert.Equal("12.5", created.TotalVisitLimit);
+        Assert.Equal("units", created.PrefilledPrimaryVisitLimitType);
         Assert.Equal(secondary.MemberOrPolicyNumber, created.SecondaryMemberOrPolicyNumber);
         Assert.Equal(primary.Id, created.PrefilledPrimaryPolicyId);
         Assert.Equal(secondary.Id, created.PrefilledSecondaryPolicyId);
@@ -550,6 +552,8 @@ public sealed class IntakeServiceTests : IDisposable
         var storedBefore = (await _context.IntakeForms.SingleAsync()).ResponseJson;
         var reopened = (await _service.GetLatestByPatientIdAsync(patient.Id))!;
         Assert.Equal("", reopened.PhoneNumber);
+        Assert.Equal("12.5", reopened.TotalVisitLimit);
+        Assert.Equal("units", reopened.PrefilledPrimaryVisitLimitType);
         Assert.Equal("Patient correction", reopened.AddressLine1);
         Assert.Equal(patient.Phone, reopened.ProfilePrefill!.PhoneNumber);
         Assert.Equal(storedBefore, (await _context.IntakeForms.SingleAsync()).ResponseJson);
@@ -744,6 +748,84 @@ public sealed class IntakeServiceTests : IDisposable
         var submitted = (await _service.GetLatestByPatientIdAsync(patient.Id))!;
         Assert.True(submitted.IsLocked);
         Assert.Equal(draft.PrefilledPrimaryPolicyModifiedUtc, submitted.PrefilledPrimaryPolicyModifiedUtc);
+    }
+
+    [Fact]
+    public async Task Submit_AfterClearingAcceptedLimit_PreservesTheUnitAndClearedSnapshot()
+    {
+        var patient = CreatePatient("Original", "Patient");
+        var policy = new PatientInsurancePolicy
+        {
+            PatientId = patient.Id,
+            ClinicId = _clinicId,
+            CoveragePriority = InsuranceCoveragePriority.Primary,
+            CarrierDisplayName = "Primary",
+            TotalVisitLimit = 12,
+            VisitLimitType = "units",
+            LastModifiedUtc = patient.LastModifiedUtc
+        };
+        _context.Patients.Add(patient);
+        _context.PatientInsurancePolicies.Add(policy);
+        await _context.SaveChangesAsync();
+
+        var draft = (await _service.EnsureDraftAsync(patient.Id)).Draft!;
+        draft.TotalVisitLimit = null;
+        await _service.SaveDraftAsync(draft);
+        var reopened = (await _service.GetLatestByPatientIdAsync(patient.Id))!;
+        Assert.True(reopened.PrimaryVisitLimitCleared);
+        await _service.SubmitAsync(reopened);
+
+        var saved = await _context.PatientInsurancePolicies.AsNoTracking().SingleAsync();
+        Assert.Null(saved.TotalVisitLimit);
+        Assert.Equal("units", saved.VisitLimitType);
+        var savedChart = await _context.Patients.AsNoTracking().SingleAsync();
+        using var payer = JsonDocument.Parse(savedChart.PayerInfoJson);
+        Assert.Equal("units", payer.RootElement.GetProperty("visitLimitType").GetString());
+        var submitted = (await _service.GetLatestByPatientIdAsync(patient.Id))!;
+        Assert.True(submitted.IsLocked);
+        Assert.True(submitted.PrimaryVisitLimitCleared);
+    }
+
+    [Theory]
+    [InlineData("-1", "zero or greater")]
+    [InlineData("invalid", "valid number")]
+    public async Task Submit_InvalidVisitLimitRejectsBeforeTrackingChangesAndAllowsCorrection(string value, string expectedError)
+    {
+        var patient = CreatePatient("Original", "Patient");
+        var policy = new PatientInsurancePolicy
+        {
+            PatientId = patient.Id,
+            ClinicId = _clinicId,
+            CoveragePriority = InsuranceCoveragePriority.Primary,
+            CarrierDisplayName = "Saved carrier",
+            TotalVisitLimit = 12,
+            LastModifiedUtc = patient.LastModifiedUtc
+        };
+        _context.Patients.Add(patient);
+        _context.PatientInsurancePolicies.Add(policy);
+        await _context.SaveChangesAsync();
+        var draft = (await _service.EnsureDraftAsync(patient.Id)).Draft!;
+        draft.TotalVisitLimit = value;
+        draft.FullName = "Edited Name";
+        draft.ReferringDoctorName = "New provider";
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.SubmitAsync(draft));
+        Assert.Contains(expectedError, error.Message);
+        var intake = await _context.IntakeForms.SingleAsync();
+        Assert.False(intake.IsLocked);
+        Assert.Null(intake.SubmittedAt);
+        Assert.Equal(12m, policy.TotalVisitLimit);
+        Assert.False(_context.ChangeTracker.HasChanges());
+
+        var projectionError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            IntakeDomainProjection.UpsertAsync(_context, patient, draft, _userId, default));
+        Assert.Equal(error.Message, projectionError.Message);
+        Assert.False(_context.ChangeTracker.HasChanges());
+
+        draft.TotalVisitLimit = "0";
+        await _service.SubmitAsync(draft);
+        Assert.True(intake.IsLocked);
+        Assert.Equal(0m, (await _context.PatientInsurancePolicies.AsNoTracking().SingleAsync()).TotalVisitLimit);
     }
 
     [Theory]

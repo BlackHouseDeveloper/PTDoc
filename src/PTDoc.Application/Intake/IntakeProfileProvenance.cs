@@ -11,7 +11,7 @@ public static class IntakeProfileProvenance
     private static readonly string[] ProtectedFields =
     [
         "profileSourceRevision",
-        "prefilledPrimaryPolicyId", "prefilledSecondaryPolicyId",
+        "primaryVisitLimitCleared", "prefilledPrimaryVisitLimitType", "prefilledPrimaryPolicyId", "prefilledSecondaryPolicyId",
         "prefilledPrimaryPolicyModifiedUtc", "prefilledSecondaryPolicyModifiedUtc",
         "prefilledPrimaryLegacyPayerFingerprint", "prefilledSecondaryLegacyPayerFingerprint",
         "profilePrefillSourceModifiedUtc", "prefilledDemographics", "omitPrimaryPolicy", "omitSecondaryPolicy"
@@ -31,6 +31,19 @@ public static class IntakeProfileProvenance
                 incoming.Remove(key);
             if (source.Key is not null) incoming[name] = source.Value?.DeepClone();
         }
+        // Older typed drafts also serialize unanswered fields as null. Clear a saved limit
+        // only when the editor actually replaces a previous answer, or repeats that clear.
+        var answer = incoming.LastOrDefault(p => p.Key.Equals("totalVisitLimit", StringComparison.OrdinalIgnoreCase));
+        var previous = stored.LastOrDefault(p => p.Key.Equals("totalVisitLimit", StringComparison.OrdinalIgnoreCase)).Value;
+        var priorClear = stored.FirstOrDefault(p => p.Key.Equals("primaryVisitLimitCleared", StringComparison.OrdinalIgnoreCase)).Value;
+        var blankAnswer = answer.Key is not null && (answer.Value is null
+            || answer.Value is JsonValue text && text.TryGetValue<string>(out var value) && string.IsNullOrWhiteSpace(value));
+        var hadAnswer = previous is JsonValue saved && saved.TryGetValue<string>(out var amount) && !string.IsNullOrWhiteSpace(amount);
+        var wasCleared = priorClear is JsonValue flag && flag.TryGetValue<bool>(out var cleared) && cleared;
+        if (blankAnswer && (hadAnswer || wasCleared))
+            incoming["primaryVisitLimitCleared"] = true;
+        else
+            incoming.Remove("primaryVisitLimitCleared");
         return incoming.ToJsonString(Options);
     }
 

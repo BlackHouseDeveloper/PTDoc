@@ -9,6 +9,8 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.EntityFrameworkCore.Storage;
 using Moq;
 using PTDoc.Api.Patients;
 using PTDoc.Application.DTOs;
@@ -20,6 +22,7 @@ using PTDoc.Application.Settings;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.Data;
 using PTDoc.Infrastructure.Data.Interceptors;
+using PTDoc.Infrastructure.Data.Migrations;
 using PTDoc.Infrastructure.Outcomes;
 using PTDoc.Infrastructure.ReferenceData;
 using PTDoc.Infrastructure.Services;
@@ -34,6 +37,121 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
     private const string MigrationsAlreadyAppliedVariable = "CI_DB_MIGRATIONS_ALREADY_APPLIED";
     private const string ProviderVariable = "DB_PROVIDER";
     private SqliteConnection? _sqliteConnection;
+
+    [SkippableFact]
+    public async Task VisitLimitUpgrade_ImportsOnlyUnambiguousValidCoverage_AndLaterClearsStayCleared()
+    {
+        await using var db = await CreateConfiguredContextAsync();
+        if (ShouldApplyRuntimeMigrations()) await db.Database.MigrateAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var clinic = new Clinic { Name = "Limit migration", Slug = $"limit-migration-{Guid.NewGuid():N}" };
+        db.Clinics.Add(clinic);
+        PatientInsurancePolicy Seed(string json)
+        {
+            var patient = new Patient { ClinicId = clinic.Id, FirstName = "Synthetic", LastName = "Limit", DateOfBirth = DateTime.UnixEpoch, PayerInfoJson = json };
+            var policy = new PatientInsurancePolicy { ClinicId = clinic.Id, PatientId = patient.Id, CarrierDisplayName = "Carrier", MemberOrPolicyNumber = "M1" };
+            db.AddRange(patient, policy);
+            return policy;
+        }
+        const string legacy = """{"insuranceCompanyName":"Carrier","memberOrPolicyNumber":"M1","TotalVisitLimit":"20.50","visitLimitType":"visits"}""";
+        var matched = Seed(legacy);
+        var typeOnly = Seed("""{"insuranceCompanyName":"Carrier","visitLimitType":"none"}""");
+        var otherMember = Seed(legacy.Replace("M1", "different"));
+        var malformed = Seed("invalid json");
+        var noIdentity = Seed("""{"totalVisitLimit":"12"}""");
+        var selfPay = Seed("""{"providerType":"self_pay","totalVisitLimit":"8"}""");
+        selfPay.PayerType = InsurancePayerType.SelfPay;
+        selfPay.CarrierDisplayName = null;
+        var invalidAmount = Seed(legacy.Replace("20.50", "20x"));
+        var invalidType = Seed(legacy.Replace("visits", "per year"));
+        var ambiguous = Seed(legacy);
+        var archived = new PatientInsurancePolicy
+        {
+            ClinicId = clinic.Id,
+            PatientId = ambiguous.PatientId,
+            CarrierDisplayName = "Carrier",
+            MemberOrPolicyNumber = "M1",
+            IsArchived = true
+        };
+        db.PatientInsurancePolicies.Add(archived);
+        var secondary = Seed(legacy);
+        secondary.CoveragePriority = InsuranceCoveragePriority.Secondary;
+        await db.SaveChangesAsync();
+
+        var builder = new MigrationBuilder(db.Database.ProviderName!);
+        PolicyVisitLimitBackfill.Apply(builder);
+        foreach (var operation in builder.Operations.Cast<SqlOperation>())
+        {
+            await using var command = db.Database.GetDbConnection().CreateCommand();
+            command.Transaction = transaction.GetDbTransaction();
+            command.CommandText = operation.Sql;
+            await command.ExecuteNonQueryAsync();
+        }
+        db.ChangeTracker.Clear();
+        var profile = await IntakeProfilePrefillReader.ReadAsync(db, matched.PatientId, clinic.Id);
+        Assert.Equal("20.5", profile!.TotalVisitLimit);
+        Assert.Equal("visits", profile.VisitLimitType);
+        Assert.True(profile.PrimaryPolicyModifiedUtc > matched.LastModifiedUtc);
+        Assert.Equal(8m, (await db.PatientInsurancePolicies.FindAsync(selfPay.Id))!.TotalVisitLimit);
+        var typeOnlyPolicy = await db.PatientInsurancePolicies.FindAsync(typeOnly.Id);
+        Assert.Null(typeOnlyPolicy!.TotalVisitLimit);
+        Assert.Equal("none", typeOnlyPolicy.VisitLimitType);
+        foreach (var skipped in new[] { otherMember, malformed, noIdentity, invalidAmount, invalidType, ambiguous, archived, secondary })
+        {
+            var row = await db.PatientInsurancePolicies.FindAsync(skipped.Id);
+            Assert.Null(row!.TotalVisitLimit);
+            Assert.Null(row.VisitLimitType);
+        }
+        var imported = await db.PatientInsurancePolicies.FindAsync(matched.Id);
+        imported!.TotalVisitLimit = null;
+        imported.VisitLimitType = null;
+        await db.SaveChangesAsync();
+        var cleared = await IntakeProfilePrefillReader.ReadAsync(db, matched.PatientId, clinic.Id);
+        Assert.Null(cleared!.TotalVisitLimit);
+        Assert.Null(cleared.VisitLimitType);
+    }
+
+    [SkippableFact]
+    public async Task PostgresInsuranceWorkflow_ReturnsReusablePolicyAndChildVersions()
+    {
+        Skip.If(!string.Equals(Environment.GetEnvironmentVariable(ProviderVariable), "postgres", StringComparison.OrdinalIgnoreCase),
+            "This regression exercises PostgreSQL timestamp storage.");
+        var identity = new Mock<IIdentityContextAccessor>();
+        identity.Setup(accessor => accessor.GetCurrentUserId()).Returns(Guid.NewGuid());
+        var clock = new Mock<TimeProvider>();
+        clock.Setup(provider => provider.GetUtcNow()).Returns(new DateTimeOffset(2026, 11, 24, 12, 0, 0, TimeSpan.Zero).AddTicks(7));
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(Environment.GetEnvironmentVariable("Database__ConnectionString"), provider => provider.MigrationsAssembly("PTDoc.Infrastructure.Migrations.Postgres"))
+            .AddInterceptors(new SyncMetadataInterceptor(identity.Object, clock.Object)).Options;
+        await using var db = new ApplicationDbContext(options);
+        if (ShouldApplyRuntimeMigrations()) await db.Database.MigrateAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var clinic = new Clinic { Name = "Insurance precision", Slug = $"insurance-precision-{Guid.NewGuid():N}" };
+        var patient = new Patient { ClinicId = clinic.Id, FirstName = "Synthetic", LastName = "Coverage", DateOfBirth = DateTime.UnixEpoch };
+        db.AddRange(clinic, patient);
+        await db.SaveChangesAsync();
+        var tenant = new Mock<ITenantContextAccessor>();
+        tenant.Setup(accessor => accessor.GetCurrentClinicId()).Returns(clinic.Id);
+        var service = new InsurancePolicyService(db, tenant.Object, identity.Object);
+        var created = await service.SaveWorkflowAsync(patient.Id, null, new()
+        {
+            Policy = new() { CarrierDisplayName = "Synthetic payer", EffectiveStartDate = new(2026, 1, 1) },
+            Authorizations = [new() { Values = new() { ReferenceNumber = "Original", StartDate = new(2026, 1, 2) } }]
+        }, default);
+        var child = Assert.Single(created.Authorizations);
+        db.ChangeTracker.Clear();
+        var saved = await service.SaveWorkflowAsync(patient.Id, created.Id, new()
+        {
+            Policy = new() { CarrierDisplayName = "Synthetic payer", ExpectedLastModifiedUtc = created.LastModifiedUtc },
+            Authorizations = [new() { Id = child.Id, Values = new() { ReferenceNumber = "Corrected", ExpectedLastModifiedUtc = child.LastModifiedUtc } }]
+        }, default);
+        Assert.True(saved.LastModifiedUtc > created.LastModifiedUtc);
+        Assert.True(Assert.Single(saved.Authorizations).LastModifiedUtc > child.LastModifiedUtc);
+        db.ChangeTracker.Clear();
+        var reloaded = Assert.Single(await service.ListAsync(patient.Id, default));
+        Assert.Equal(saved.LastModifiedUtc, reloaded.LastModifiedUtc);
+        Assert.Equal(saved.Authorizations[0].LastModifiedUtc, Assert.Single(reloaded.Authorizations).LastModifiedUtc);
+    }
 
     [SkippableFact]
     public async Task PostgresPatientCreateAndUpdates_ReturnUsableVersionsAndRejectStaleSave()

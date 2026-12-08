@@ -14,6 +14,7 @@ public static class IntakeEncounterRules
 {
     public const string EvaluationDefinition = IntakeQuestionnaireDefinitions.EvaluationFullV1;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions FullIntakeJsonOptions = new(JsonSerializerDefaults.Web);
 
     public static Task<bool> HasEncounterIntakeAsync(ApplicationDbContext db, ClinicalNote note, CancellationToken cancellationToken) =>
         db.IntakeForms.AnyAsync(form => form.EncounterNoteId == note.Id && form.PatientId == note.PatientId &&
@@ -88,15 +89,21 @@ public static class IntakeEncounterRules
 
     public static string? ValidateSubmission(IntakeForm intake)
     {
-        if (!IsShort(intake)) return null;
         try
         {
-            var draft = JsonSerializer.Deserialize<IntakeResponseDraft>(intake.ResponseJson, JsonOptions);
-            if (draft?.VisitQuestionnaire is not { } answers) return "Complete the issued visit questionnaire.";
-            var errors = answers.Validate(IntakeQuestionnaireDefinitions.NoteTypeFor(intake.QuestionnaireDefinitionId)!.Value, submitting: true);
-            return errors.Count == 0 ? null : string.Join(" ", errors);
+            var options = IsShort(intake) ? JsonOptions : FullIntakeJsonOptions;
+            var draft = JsonSerializer.Deserialize<IntakeResponseDraft>(intake.ResponseJson, options) ?? new();
+            return ValidateSubmission(intake, draft);
         }
         catch (JsonException) { return "The saved visit questionnaire is invalid."; }
+    }
+
+    internal static string? ValidateSubmission(IntakeForm intake, IntakeResponseDraft draft)
+    {
+        if (!IsShort(intake)) return IntakeDomainProjection.ValidateVisitLimit(draft, out _);
+        if (draft.VisitQuestionnaire is not { } answers) return "Complete the issued visit questionnaire.";
+        var errors = answers.Validate(IntakeQuestionnaireDefinitions.NoteTypeFor(intake.QuestionnaireDefinitionId)!.Value, submitting: true);
+        return errors.Count == 0 ? null : string.Join(" ", errors);
     }
 
     public static string NormalizeResponseIdentity(IntakeForm intake, string responseJson)

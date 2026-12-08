@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Patient insurance and referral editing
+
+- The chart’s insurance entry opens a policy editor for plan year, visit limits, cost sharing, adjuster details and related authorizations. Staff can add, correct or archive individual referrals in the same save. A stale or invalid save keeps the draft available for correction or explicit discard.
+- Historical corrections retain referral identity and utilization. Older payer forms preserve unknown JSON fields and report a conflict when a previous referral cannot be identified. All three database providers gain two nullable policy-limit columns.
+- Editing older payer forms preserves corrected secondary member numbers and keeps the selected payer type consistent across saved fields. Coverage dates and coinsurance are validated before a policy update is saved. Accepting the current primary policy during intake refreshes its visit limit, including a cleared limit.
+- Submitting a negative policy visit limit leaves the intake editable so the patient or staff member can correct it. When an older payer form has no previous authorization number and the policy already has a referral or authorization, staff are directed to the policy editor to select the intended entry. The existing referral and its usage are preserved.
+- Regression coverage checks that a legacy chart update with a known prior authorization number records usage on the original authorization and saves a separate referral.
+- Creating a primary or secondary policy from an older chart preserves its existing coverage details for intake prefill. Editing one authorization date now checks the other date on the saved authorization. A reversed range leaves the chart and authorization unchanged.
+- Full intake submissions flag unreadable visit limits and save a supplied limit to the primary policy accepted by the patient. Older chart forms preserve corrected primary member numbers across both field spellings and validate visit-limit types and numeric referral statuses.
+- The administrative payer backfill reports malformed limits for correction before creating policies. Browser QA follows the chart’s single insurance link through to the policy editor.
+- Intake preserves the accepted visit-limit unit when it creates a policy from legacy coverage or writes a limit back to the chart. Clearing a previously answered limit removes the amount and retains the unit. An omitted answer preserves the saved limit. Older chart forms reject malformed amounts even before a policy exists.
+- Switching patient charts clears the previous patient’s insurance details, including when a request fails or finishes late. Saving or archiving a policy refreshes additional saved insurance details when the form has no pending edits.
+- After coverage priorities change, the legacy form checks the saved policy identity before applying a correction. It reports a conflict when the intended policy or an existing referral under an archived policy can no longer be matched.
+- Referral history rejects invalid dates, reversed date ranges, and invalid or negative authorized units. Staff can archive an existing referral with invalid historical values while preserving its recorded details.
+- Insurance regression tests now exercise policy reordering and archiving in the staff member’s selected clinic and check that a rejected legacy edit preserves the deductible and referral history.
+- A legacy chart save now creates the primary policy when staff edit a visit limit or add a referral to existing coverage. Matching entries in current authorization details and history share one record and retain recorded usage. Staff can also add a referral alongside an unchanged older entry that has no ID.
+- Legacy insurance edits validate the resulting carrier and payer type together and reject incorrectly typed form fields before saving the chart. Unknown extension fields are preserved.
+- The visit-limit migration copies valid chart limits onto a uniquely matched active primary policy. Ambiguous or malformed records are skipped. Clearing a migrated limit in the policy editor keeps it cleared for intake.
+- The Core CI reproduction command now includes the workflow's serialized xUnit collection setting.
+
 ### Fixed - MAUI navigation to shared pages
 
 - Native sign-out clears the staff login, the saved patient intake session and the invitation remembered by the WebView. Staff sign-in returns to the requested chart. Patients denied access to the clinical dashboard can open their home exercise program or sign out from the access-denied page.
