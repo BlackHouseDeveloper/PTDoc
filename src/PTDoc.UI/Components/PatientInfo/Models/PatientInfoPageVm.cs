@@ -7,6 +7,8 @@ public class PatientInfoPageVm
 {
     public string PatientDisplayName { get; set; } = string.Empty;
 
+    public string? PatientRecordAuthorizationNumber { get; set; }
+
     public PatientPayerInfoVm PatientPayer { get; set; } = new();
     public AuthorizationDetailsVm Authorization { get; set; } = new();
     public List<AuthorizationReferralHistoryEntryVm> AuthorizationReferralHistory { get; set; } = new();

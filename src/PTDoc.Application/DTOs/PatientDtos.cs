@@ -54,6 +54,8 @@ public sealed class CreatePatientRequest
     public string? PhysicianNpi { get; set; }
 
     public DateTime? DateOfOnset { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AuthorizationNumber { get; set; }
     public string? EmergencyContactName { get; set; }
 

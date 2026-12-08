@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Patient registration and authorization history
+
+- Add Patient no longer asks for an authorization number or requirement decision. The chart’s insurance workflow shows saved authorization details without a requirement selector. Unrelated edits preserve the original requirement value and legacy payer fields.
+
 ### Changed - Patient insurance and referral editing
 
 - The chart’s insurance entry opens a policy editor for plan year, visit limits, cost sharing, adjuster details and related authorizations. Staff can add, correct or archive individual referrals in the same save. A stale or invalid save keeps the draft available for correction or explicit discard.

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Net;
 using Bunit;
 using Bunit.TestDoubles;
@@ -405,7 +406,6 @@ public sealed class PatientsPageTests : TestContext
         cut.Find("#email").Change("casey.created@example.com");
         cut.Find("#dob").Change("1992-02-02");
         cut.Find("#referringPhysician").Change(" ");
-        cut.Find("#authorizationNumber").Change(" ");
         cut.Find("form").Submit();
 
         cut.WaitForAssertion(() =>
@@ -417,6 +417,8 @@ public sealed class PatientsPageTests : TestContext
             Assert.NotNull(capturedCreateRequest);
             Assert.Null(capturedCreateRequest!.ReferringPhysician);
             Assert.Null(capturedCreateRequest.AuthorizationNumber);
+            var wireRequest = JsonSerializer.SerializeToElement(capturedCreateRequest, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.False(wireRequest.TryGetProperty("authorizationNumber", out _));
         });
     }
 
