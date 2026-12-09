@@ -1151,12 +1151,66 @@ public sealed class AppointmentsPageTests : TestContext
         });
     }
 
+    [Fact]
+    public void InitialWeek_RefetchesBookingsWhenClinicIsStillOnSaturday()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        var clinician = Guid.NewGuid();
+        var service = RegisterServices(new AppointmentsOverviewResponse { ClinicTimeZoneId = "America/Los_Angeles" });
+        var clock = new Mock<TimeProvider>();
+        clock.SetupGet(value => value.LocalTimeZone).Returns(TimeZoneInfo.Utc);
+        clock.Setup(value => value.GetUtcNow()).Returns(new DateTimeOffset(2026, 10, 25, 1, 0, 0, TimeSpan.Zero));
+        Services.AddSingleton(clock.Object);
+        var start = new DateTime(2026, 10, 19, 16, 0, 0, DateTimeKind.Utc);
+        service.Setup(value => value.GetOverviewAsync(new DateTime(2026, 10, 17), new DateTime(2026, 10, 25), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppointmentsOverviewResponse
+            {
+                ClinicTimeZoneId = "America/Los_Angeles",
+                Clinicians = [new() { Id = clinician, DisplayName = "Week PT" }],
+                Appointments = [CreateAppointment("Monday Booking", clinician, "Week PT", start)]
+            });
+        Services.GetRequiredService<NavigationManager>().NavigateTo("/appointments?dateRange=week");
+
+        var cut = RenderComponent<global::PTDoc.UI.Pages.Appointments>();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Monday Booking", cut.Find(".appointment-block").TextContent);
+            Assert.True(cut.Find("button[aria-label*='Oct 19, 2026 at 9:00 AM']").HasAttribute("disabled"));
+        });
+        service.Verify(value => value.GetOverviewAsync(new DateTime(2026, 10, 24), new DateTime(2026, 11, 1), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public void FilteredBooking_StillOccupiesItsCliniciansSlot()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        var clinician = Guid.NewGuid();
+        RegisterServices(new AppointmentsOverviewResponse
+        {
+            Clinicians = [new() { Id = clinician, DisplayName = "Booked PT" }],
+            Appointments = [CreateAppointment("Filtered Booking", clinician, "Booked PT", DateTime.Today.AddHours(9))]
+        });
+        Services.GetRequiredService<NavigationManager>().NavigateTo("/appointments?dateRange=today&needsNote=true");
+
+        var cut = RenderComponent<global::PTDoc.UI.Pages.Appointments>();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Empty(cut.FindAll(".appointment-block"));
+            Assert.True(cut.Find("button[aria-label*='at 9:00 AM']").HasAttribute("disabled"));
+            Assert.False(cut.Find("button[aria-label*='at 10:00 AM']").HasAttribute("disabled"));
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void EmptySchedule_ShowsRosterAndPrefillsSelectedSlot(bool week)
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
+        var navigation = JSInterop.SetupModule("./_content/PTDoc.UI/js/navigation.js");
+        navigation.Mode = JSRuntimeMode.Loose;
         var first = Guid.NewGuid(); var second = Guid.NewGuid();
         RegisterServices(new AppointmentsOverviewResponse
         {
@@ -1175,6 +1229,8 @@ public sealed class AppointmentsPageTests : TestContext
         Assert.Equal(TimeOnly.FromTimeSpan(TimeSpan.FromHours(7)), TimeOnly.Parse(((IHtmlInputElement)cut.Find("#appointmentTime")).Value!));
         var date = week ? GetSundayStartOfWeek(DateTime.UtcNow.Date) : DateTime.UtcNow.Date;
         Assert.Equal(date.ToString("yyyy-MM-dd"), ((IHtmlInputElement)cut.Find("#appointmentDate")).Value);
+        cut.Find(".btn-cancel").Click();
+        cut.WaitForAssertion(() => Assert.Equal(slot.Id, Assert.Single(navigation.Invocations["focusById"]).Arguments[0]));
     }
 
     [Fact]
@@ -1209,6 +1265,7 @@ public sealed class AppointmentsPageTests : TestContext
         IToastService? configuredToastService = null)
     {
         Services.AddLogging();
+        Services.AddSingleton(TimeProvider.System);
         var authorization = this.AddTestAuthorization();
         authorization.SetAuthorized(username);
         authorization.SetRoles(role);

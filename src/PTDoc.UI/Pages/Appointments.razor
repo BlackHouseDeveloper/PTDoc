@@ -66,6 +66,7 @@
                                     SelectedDate="@selectedDate"
                                     Clinicians="@schedulerClinicians"
                                     Appointments="@visibleAppointments"
+                                    OccupancyAppointments="@appointmentDirectory"
                                     View="@selectedView"
                                     WeekGrouping="@weekGrouping"
                                     Filter="@currentFilter"
@@ -137,10 +138,10 @@
 @code {
     private AppointmentsView selectedView = AppointmentsView.Today;
     private AppointmentsWeekGrouping weekGrouping = AppointmentsWeekGrouping.Clinician;
-    private DateTime selectedDate = DateTime.Today;
+    private DateTime selectedDate;
     private TimeZoneInfo clinicTimeZone = TimeZoneInfo.Local;
     private bool hasLoadedClinicTimeZone;
-    private DateTime ClinicToday => TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, clinicTimeZone).Date;
+    private DateTime ClinicToday => TimeZoneInfo.ConvertTime(Clock.GetUtcNow(), clinicTimeZone).Date;
     private bool isFiltersOpen = false;
     private AppointmentsFilter currentFilter = new();
     private bool isNewAppointmentModalOpen = false;
@@ -181,6 +182,7 @@
     private bool showNeedsNoteOnly;
     private string? lastAppliedRouteQuery;
     private IJSObjectReference? navigationModule;
+    private string? slotFocusTarget;
     private ClaimsPrincipal currentUser = new(new ClaimsIdentity());
     private Guid? currentUserId;
     private string selectedWeekClinicianId = string.Empty;
@@ -205,6 +207,7 @@
     private bool IsPtOrPtaUser => currentUser.IsInRole(Roles.PT) || currentUser.IsInRole(Roles.PTA);
     private bool ShowWeekClinicianSelector => selectedView == AppointmentsView.Week && IsAdminUser;
 
+    [Inject] private TimeProvider Clock { get; set; } = default!;
     [Inject] private NavigationManager NavigationManager { get; set; } = default!;
     [Inject] private IJSRuntime JS { get; set; } = default!;
     [Inject] private AuthenticationStateProvider AuthenticationStateProvider { get; set; } = default!;
@@ -218,6 +221,8 @@
 
     protected override async Task OnInitializedAsync()
     {
+        clinicTimeZone = Clock.LocalTimeZone;
+        selectedDate = ClinicToday;
         NavigationManager.LocationChanged += HandleLocationChanged;
         await LoadUserContextAsync();
         ApplyRouteQuery();
@@ -281,6 +286,13 @@
         {
             isResumingAppointmentModalAfterChild = false;
             await InvokeAsync(StateHasChanged);
+        }
+
+        if (!IsAnyModalOpen && slotFocusTarget is { } targetId)
+        {
+            slotFocusTarget = null;
+            navigationModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/PTDoc.UI/js/navigation.js");
+            await navigationModule.InvokeVoidAsync("focusById", targetId, "appointment-schedule");
         }
 
         if (!shouldNormalizeRouteAction)
@@ -364,6 +376,7 @@
     {
         if (!availableClinicians.Any(value => value.Id == slot.ClinicianId.ToString("D"))) return;
         HandleNewAppointment();
+        slotFocusTarget = AppointmentSlotSelection.GetElementId(slot.ClinicianId, slot.Date, slot.Time);
         appointmentFormInitialValues = new()
         {
             ClinicianId = slot.ClinicianId.ToString("D"), AppointmentDate = slot.Date,
@@ -511,6 +524,10 @@
             }
 
             UpsertAppointment(savedAppointment);
+            if (slotFocusTarget is not null)
+            {
+                slotFocusTarget = $"appointment-{savedAppointment.Id:N}";
+            }
             appointmentBeingEditedId = null;
             isRescheduleMode = false;
             ToastService.ShowSuccess($"{patientName} {actionVerb} for {formData.AppointmentDate:MMM d, yyyy} at {appointmentTime}.");
@@ -899,9 +916,18 @@
             var overview = await AppointmentService.GetOverviewAsync(startDate, endDate);
 
             clinicTimeZone = string.IsNullOrWhiteSpace(overview.ClinicTimeZoneId)
-                ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(overview.ClinicTimeZoneId);
-            if (!hasLoadedClinicTimeZone && selectedDate.Date == DateTime.Today) selectedDate = ClinicToday;
-            hasLoadedClinicTimeZone = true;
+                ? Clock.LocalTimeZone : TimeZoneInfo.FindSystemTimeZoneById(overview.ClinicTimeZoneId);
+            if (!hasLoadedClinicTimeZone)
+            {
+                selectedDate = ClinicToday;
+                hasLoadedClinicTimeZone = true;
+                var clinicWindow = GetAppointmentLoadWindow();
+                if (clinicWindow != (startDate, endDate))
+                {
+                    overview = await AppointmentService.GetOverviewAsync(clinicWindow.StartDate, clinicWindow.EndDate);
+                }
+            }
+
             appointmentDirectory.Clear();
             appointmentDirectory.AddRange(overview.Appointments);
             appointmentStatusOverrides.Clear();
@@ -1343,7 +1369,6 @@
     private AppointmentDetailViewModel ToAppointmentDetailViewModel(AppointmentListItemResponse appointment)
     {
         var localStart = ToLocalTime(appointment.StartTimeUtc);
-        var localEnd = ToLocalTime(appointment.EndTimeUtc);
         var durationMinutes = (int)Math.Round((appointment.EndTimeUtc - appointment.StartTimeUtc).TotalMinutes);
 
         if (durationMinutes <= 0)

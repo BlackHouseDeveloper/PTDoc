@@ -25,6 +25,7 @@ public sealed class AppointmentComponentsTests : TestContext
         NewAppointmentModal.AppointmentFormData? saved = null;
         var cut = RenderComponent<NewAppointmentModal>(parameters => parameters
             .Add(component => component.IsOpen, true)
+            .Add(component => component.AvailableClinicians, [new() { Id = "clinician-1", Name = "Eligible PT" }])
             .Add(component => component.AvailableVisitTypes, hasActiveCatalog
                 ? new[] { new NewAppointmentModal.VisitTypeOption { Id = activeId, Name = "Active custom visit", DurationMinutes = 30 } }
                 : Array.Empty<NewAppointmentModal.VisitTypeOption>())

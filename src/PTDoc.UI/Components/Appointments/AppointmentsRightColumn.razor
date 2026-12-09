@@ -24,6 +24,7 @@
         <ClinicianScheduler SelectedDate="@SelectedDate"
                            Clinicians="@Clinicians"
                            Appointments="@Appointments"
+                           OccupancyAppointments="@OccupancyAppointments"
                            View="@View"
                            WeekGrouping="@WeekGrouping"
                            Filter="@Filter"
@@ -50,6 +51,9 @@
 
     [Parameter]
     public IReadOnlyList<AppointmentListItemResponse>? Appointments { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<AppointmentListItemResponse>? OccupancyAppointments { get; set; }
 
     [Parameter]
     public AppointmentsView View { get; set; } = AppointmentsView.Today;
