@@ -140,6 +140,38 @@ public sealed class AppointmentComponentsTests : TestContext
         Assert.Contains("America/New_York", slots[3].GetAttribute("aria-label"));
     }
 
+    [Theory]
+    [InlineData(3, 8, 6, 60, 3, "50.0000%")]
+    [InlineData(11, 1, 5, 120, 2, "25.0000%")]
+    [InlineData(11, 1, 5, 60, 1, "0.0000%")]
+    public void Scheduler_DstCardUsesClinicEndpointsAndDetailsKeepElapsedDuration(
+        int month, int day, int startHourUtc, int elapsedMinutes, int endHourLocal, string expectedHeight)
+    {
+        var start = new DateTime(2026, month, day, startHourUtc, 30, 0, DateTimeKind.Utc);
+        var clinicianId = Guid.NewGuid();
+        AppointmentDetailViewModel? detail = null;
+        var cut = RenderComponent<ClinicianScheduler>(parameters => parameters
+            .Add(value => value.SelectedDate, start.Date)
+            .Add(value => value.StartHour, 0)
+            .Add(value => value.EndHour, 4)
+            .Add(value => value.DisplayTimeZone, TimeZoneInfo.FindSystemTimeZoneById("America/New_York"))
+            .Add(value => value.Clinicians, new List<ClinicianSchedule> { new() { ClinicianId = clinicianId } })
+            .Add(value => value.Appointments, new List<AppointmentListItemResponse>
+            {
+                new() { Id = Guid.NewGuid(), ClinicianId = clinicianId, StartTimeUtc = start, EndTimeUtc = start.AddMinutes(elapsedMinutes) }
+            })
+            .Add(value => value.OnAppointmentSelected, appointment => detail = appointment));
+
+        var card = cut.Find(".appointment-block");
+        Assert.Equal($"top: 37.5000%; height: {expectedHeight};", card.GetAttribute("style"));
+        Assert.Equal(endHourLocal == 1, card.ClassList.Contains("appointment-block--folded"));
+        card.Click();
+        Assert.NotNull(detail);
+        Assert.Equal(new TimeOnly(1, 30), detail.StartTime);
+        Assert.Equal(new TimeOnly(endHourLocal, 30), detail.EndTime);
+        Assert.Equal(elapsedMinutes, detail.DurationMinutes);
+    }
+
     [Fact]
     public void Scheduler_UsesStableClinicianIdsAndClinicZoneForSameNameColumns()
     {

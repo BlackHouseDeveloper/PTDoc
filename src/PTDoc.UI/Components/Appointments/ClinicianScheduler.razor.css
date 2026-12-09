@@ -181,6 +181,10 @@
     overflow: hidden;
 }
 
+.appointment-block--folded {
+    min-height: var(--spacing-6);
+}
+
 .appointment-block:hover {
     box-shadow: var(--shadow-md);
 }

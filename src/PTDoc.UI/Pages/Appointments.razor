@@ -1371,6 +1371,7 @@
         var localStart = ToLocalTime(appointment.StartTimeUtc);
         var durationMinutes = (int)Math.Round((appointment.EndTimeUtc - appointment.StartTimeUtc).TotalMinutes);
 
+        TimeOnly? clinicEndTime = durationMinutes > 0 ? TimeOnly.FromDateTime(ToLocalTime(appointment.EndTimeUtc)) : null;
         if (durationMinutes <= 0)
         {
             durationMinutes = 45;
@@ -1387,6 +1388,7 @@
             ClinicianName = FormatClinicianDisplayName(appointment.ClinicianName),
             AppointmentDate = localStart.Date,
             StartTime = TimeOnly.FromDateTime(localStart),
+            ClinicEndTime = clinicEndTime,
             DurationMinutes = durationMinutes,
             AppointmentType = appointment.AppointmentType,
             VisitTypeId = appointment.VisitTypeId,

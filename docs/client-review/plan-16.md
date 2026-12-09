@@ -88,11 +88,16 @@ The revocation regression checks historical attribution and eligibility separate
 
 The focused filter includes appointment, scheduling, schedule-block, authorization, RBAC, and tenancy tests. CoreCi used the workflow’s serialized xUnit collection setting. In the first focused run, two visit-type fixture cases lacked a roster and two DST cases attempted to insert a second Sunday-hours row. The fixtures now use an eligible clinician and the clinic’s existing Settings row. The synthetic browser pass also identified and verified the slot focus correction.
 
+### Review against published head `a2ab4c5f`
+
 | Review finding | Classification and disposition |
 | --- | --- |
-| [Clinic week on first load](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#discussion_r4377169069) | Valid. Fetch the recalculated clinic window before displaying its appointments. A Saturday/Sunday regression checks the returned Monday booking and disabled slot. |
-| [Filtered booking occupancy](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#discussion_r4377169119) | Valid. Use the full authorized directory for occupancy and the filtered list for cards. A hidden 9 AM booking disables its slot and leaves 10 AM selectable. |
-| [Review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#pullrequestreview-5651880972) | Duplicate of the two inline findings. The accessible review contained no additional previously missed finding. |
+| [Clinic week on first load](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#discussion_r4377169069) | Outdated and resolved. The page refetches when the clinic date changes the initial window. `InitialWeek_RefetchesBookingsWhenClinicIsStillOnSaturday` passed on the published revision and checks the Monday card and its disabled creation slot. |
+| [Filtered booking occupancy](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#discussion_r4377169119) | Outdated and resolved. The scheduler receives the full authorized booking list for occupancy and the filtered list for cards. `FilteredBooking_StillOccupiesItsCliniciansSlot` passed on the published revision and checks both the occupied 9 AM slot and the free 10 AM slot. |
+| [DST end time and card height](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#discussion_r4850924356) | Valid on the published revision. The API returns both UTC endpoints. The fix converts the end instant for both the card-click and route detail paths, keeps elapsed duration for the visit, and uses clinic-clock endpoints for card height. The single-row repeated hour uses a minimum-height marker when its visual span collapses. |
+| [October summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#pullrequestreview-5651880972) and [December summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/172#pullrequestreview-6253328170) | Duplicate references to the inline findings. The two remaining review submissions have empty bodies. The accessible reviews, discussions and two Copilot job logs exposed no additional suppressed or Previously missed finding. |
+
+The DST fix adds three scheduler cases and two route-detail cases. On December 9, the maintainer confirmed the build and tests passed for this change. The earlier test counts above apply to `a2ab4c5f`.
 
 ### Historical verification
 

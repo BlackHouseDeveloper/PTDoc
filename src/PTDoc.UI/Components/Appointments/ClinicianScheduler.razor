@@ -405,12 +405,18 @@
 
     private string GetAppointmentDensityClass(SchedulerAppointmentItem appt)
     {
-        if (appt.DurationMinutes <= 30)
+        // The grid has one row for both occurrences of a repeated hour.
+        if (appt.WallClockMinutes <= 0)
+        {
+            return "appointment-block--compact appointment-block--folded";
+        }
+
+        if (appt.WallClockMinutes <= 30)
         {
             return "appointment-block--compact";
         }
 
-        if (appt.DurationMinutes <= 45)
+        if (appt.WallClockMinutes <= 45)
         {
             return "appointment-block--regular";
         }
@@ -420,8 +426,10 @@
 
     private string GetAppointmentStyle(SchedulerAppointmentItem appt)
     {
-        var startMinutes = Math.Clamp(GetAppointmentStartOffsetMinutes(appt), 0, TotalCalendarMinutes);
-        var visibleDurationMinutes = Math.Clamp(appt.DurationMinutes, 0, TotalCalendarMinutes - startMinutes);
+        var startOffset = GetAppointmentStartOffsetMinutes(appt);
+        var startMinutes = Math.Clamp(startOffset, 0, TotalCalendarMinutes);
+        var endMinutes = Math.Clamp(startOffset + appt.WallClockMinutes, startMinutes, TotalCalendarMinutes);
+        var visibleDurationMinutes = endMinutes - startMinutes;
 
         // Use percentages instead of pixels so the calendar scales with the container height.
         var topPercent = TotalCalendarMinutes == 0 ? 0 : (startMinutes / (double)TotalCalendarMinutes) * 100;
@@ -458,6 +466,7 @@
             ClinicianName = appointment.ClinicianName,
             AppointmentDate = appointmentDate,
             StartTime = appointment.StartTime,
+            ClinicEndTime = appointment.EndTime,
             DurationMinutes = appointment.DurationMinutes,
             AppointmentType = appointment.AppointmentType,
             AppointmentStatus = GetEffectiveAppointmentStatusLabel(appointment, appointmentDate),
@@ -572,6 +581,9 @@
         var localStartTime = ToLocalTime(appointment.StartTimeUtc);
         var durationMinutes = (int)Math.Round((appointment.EndTimeUtc - appointment.StartTimeUtc).TotalMinutes);
 
+        var localEndTime = durationMinutes > 0
+            ? ToLocalTime(appointment.EndTimeUtc)
+            : localStartTime.AddMinutes(45);
         if (durationMinutes <= 0)
         {
             durationMinutes = 45;
@@ -587,6 +599,8 @@
             ClinicianName = GetEffectiveClinicianName(appointment),
             Time = localStartTime.ToString("h:mm tt"),
             StartTime = TimeOnly.FromDateTime(localStartTime),
+            EndTime = TimeOnly.FromDateTime(localEndTime),
+            WallClockMinutes = (int)Math.Round((localEndTime - localStartTime).TotalMinutes),
             Status = appointment.AppointmentStatus,
             AppointmentType = appointment.AppointmentType,
             AppointmentStatus = appointment.AppointmentStatus,
@@ -615,6 +629,8 @@
         public string ClinicianName { get; init; } = string.Empty;
         public string Time { get; init; } = string.Empty;
         public TimeOnly StartTime { get; init; }
+        public TimeOnly EndTime { get; init; }
+        public int WallClockMinutes { get; init; }
         public string Status { get; init; } = string.Empty;
         public string AppointmentType { get; init; } = string.Empty;
         public string AppointmentStatus { get; init; } = string.Empty;

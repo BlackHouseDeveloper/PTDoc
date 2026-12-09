@@ -327,6 +327,40 @@ public sealed class AppointmentsPageTests : TestContext
         });
     }
 
+    [Theory]
+    [InlineData(3, 8, 6, 60, 3)]
+    [InlineData(11, 1, 5, 120, 2)]
+    public void DetailsRoute_DstEndTimeComesFromSavedUtcEndpoint(
+        int month, int day, int startHourUtc, int elapsedMinutes, int endHourLocal)
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        var start = new DateTime(2026, month, day, startHourUtc, 30, 0, DateTimeKind.Utc);
+        var appointment = CreateAppointment("Synthetic Patient", Guid.NewGuid(), "Clinic PT", start);
+        appointment.EndTimeUtc = start.AddMinutes(elapsedMinutes);
+        RegisterServices(new AppointmentsOverviewResponse
+        {
+            ClinicTimeZoneId = "America/New_York",
+            Appointments = [appointment]
+        });
+        var clock = new Mock<TimeProvider>();
+        clock.SetupGet(value => value.LocalTimeZone).Returns(TimeZoneInfo.Utc);
+        clock.Setup(value => value.GetUtcNow()).Returns(new DateTimeOffset(start));
+        Services.AddSingleton(clock.Object);
+        Services.GetRequiredService<NavigationManager>().NavigateTo(
+            $"/appointments?action=appointments.details&appointmentId={appointment.Id:D}");
+
+        var cut = RenderComponent<global::PTDoc.UI.Pages.Appointments>();
+
+        cut.WaitForAssertion(() =>
+        {
+            var fields = cut.FindAll("[aria-label='Patient appointment summary'] .appointment-detail-modal__info-item").ToDictionary(
+                item => item.QuerySelector(".appointment-detail-modal__field-label")!.TextContent,
+                item => item.QuerySelector(".appointment-detail-modal__field-value")!.TextContent);
+            Assert.Equal(new TimeOnly(endHourLocal, 30).ToString("h:mm tt"), fields["End Time"]);
+            Assert.Equal($"{elapsedMinutes} minutes", fields["Duration"]);
+        });
+    }
+
     [Fact]
     public void AppointmentsPage_NoAppointments_RendersEmptyState()
     {
