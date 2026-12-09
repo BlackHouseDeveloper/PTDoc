@@ -10,7 +10,7 @@ The chart’s single **Insurance & Authorization** link opens the consolidated p
 
 ## Dependencies, blockers and owners
 
-#169 and #167 are included in the base, as are #164–#166 and #200–#203. Client acceptance belongs to the client. Native publish/install and screen-reader validation remain open.
+#169 and #167 are included in the base, as are #164–#166 and #200–#203. The remaining checks are physical iPhone installation, Mac installer validation, VoiceOver and client sign-off.
 
 ## Decisions and options
 
@@ -75,22 +75,39 @@ The October 26 results on the prior implementation (72 focused tests, 16 modal t
 | Structured policy and referral save | Saved and reloaded a policy and its child. An invalid carrier preserved the draft and stored policy. Two tabs produced a stale save that retained its draft while the winning group, child identity, reference and usage survived. A stale legacy save also preserved its draft, the current policy and stored payer JSON. |
 | Keyboard and responsive layout | Tab advanced between registration fields. Enter opened the chart link, editor and legacy disclosure and activated save. Registration and the policy editor fit at 390, 768 and 1440 CSS pixels. |
 | Incremental Git diff against main | Inspected for duplicate chart entry points, old policy code and changes to server enforcement. Working and staged whitespace checks passed. |
+| Full solution build | `PTDoc.sln` built in Debug and Release with .NET 8.0.417. Both builds reported zero warnings and zero errors. Only the Release iOS simulator target used `UseInterpreter=true` and `MtouchUseLlvm=false` to fit the available disk space. |
+| Unfiltered solution tests | The Debug run with serialized xUnit collections passed 3,515 tests with zero failures. SQLite skipped three PostgreSQL-only tests covering encounter saves, policy and child versions, and patient updates. All three passed on the same revision in the [PostgreSQL job](https://github.com/BlackHouseDeveloper/PTDoc/actions/runs/48063894172/job/147468752477). |
+
+### Native verification on December 8
+
+All 15 hosted PR checks passed on the revision used for the following native checks. Registration used a disposable local API database and synthetic patient. [Verified revision `e516dcc2`](https://github.com/BlackHouseDeveloper/PTDoc/commit/e516dcc231dc3e93a63b5979caae177e9fcd1548)
+
+| Target | Observed result |
+| --- | --- |
+| Android Release | The development-signed APK installed and launched on a Pixel 7 emulator (API 34). Staff signed in and registered a patient without authorization fields. SQLite held a NULL patient authorization number, empty payer JSON (`{}`) and zero authorization rows for that patient. |
+| Android TalkBack | Speech events identified the Add New Patient dialog and first field, announced all four required-field errors and read the historical patient-record authorization number in Insurance & Authorization. Closing the dialog returned focus to Add new patient. The speech log repeated the dialog title on entry. This check used TalkBack speech output on the emulator. |
+| Mac Catalyst Release | A clean universal publish produced an unsigned `.pkg`. The extracted app exited during startup with `MissingEntitlement` when SecureStorage accessed Keychain. A separately development-signed arm64 app installed and displayed sign-in. |
+| iPhone 16e simulator | Debug and a clean Release build with the interpreter enabled and LLVM disabled both installed and displayed sign-in. The user independently confirmed simulator verification. The default Release simulator compilation was stopped when available disk space fell below 1 GiB. |
 
 ### Review findings
 
-GitHub exposed one Copilot review, zero conversation comments and zero inline threads. The review body contained no separate Previously missed section. Its timeline entry repeats the same submission. [Review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/171#pullrequestreview-5651597153)
+At `e516dcc2`, GitHub exposed two Copilot review summaries, zero conversation comments and zero inline threads. The December review repeated the October native and client acceptance findings and added screen-reader validation. Neither review nor its accessible job log identified additional suppressed or Previously missed findings. [October review](https://github.com/BlackHouseDeveloper/PTDoc/pull/171#pullrequestreview-5651597153) · [December review](https://github.com/BlackHouseDeveloper/PTDoc/pull/171#pullrequestreview-6246827672)
 
 | Source | Classification | Disposition |
 | --- | --- | --- |
 | Copilot review, client acceptance | Valid | External acceptance is pending. |
-| Copilot review, native publish/install | Valid | Native artifacts and installation remain unverified. |
+| Copilot reviews, native publish/install | Valid | Android emulator, iPhone simulator and development-signed Mac app checks passed. Physical iPhone and Mac installer checks remain pending. |
+| December Copilot review, screen-reader validation | Valid | Android TalkBack speech and focus were verified. VoiceOver remains pending. |
 | Prior Plan 15 evidence, pending Plan 14 integration | Outdated | The combined branch retains #169’s editor, embedded compatibility fields, patient-version guard, policy versions and child saves. |
 | Rebase inspection, explicit null and non-string requirements | Valid | The retired field is preserved by the extension-data round trip. Component and browser coverage assert the exact value and presence. |
 | Rebase inspection, historical patient-column number | Valid | The chart exposes a distinct patient-record number read-only, without creating another editor or writing it into payer JSON. |
 
 ## Remaining acceptance work
 
-Client sign-off, assistive-technology testing and native publish/install are outside the completed Web verification. The [PR checks](https://github.com/BlackHouseDeveloper/PTDoc/pull/171/checks) record the hosted verification of the published revision.
+- [ ] **Physical iPhone** — Publish the Release IPA with a current PTDoc iOS provisioning profile, then install and launch on a paired iPhone. The publish stopped at signing, and no paired device was available.
+- [ ] **Mac installer** — Install a distribution-signed `.pkg` and verify that the installed app reaches sign-in. The successful arm64 check used a development-signed app bundle.
+- [ ] **VoiceOver** — Check the registration dialog, field errors, focus after closing, and historical authorization number with VoiceOver.
+- [ ] **Client sign-off** — Obtain the client’s acceptance of registration and historical authorization access.
 
 ## Publication and merge boundary
 
