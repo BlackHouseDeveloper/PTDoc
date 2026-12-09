@@ -25,6 +25,7 @@ public sealed class AppointmentComponentsTests : TestContext
         NewAppointmentModal.AppointmentFormData? saved = null;
         var cut = RenderComponent<NewAppointmentModal>(parameters => parameters
             .Add(component => component.IsOpen, true)
+            .Add(component => component.AvailableClinicians, [new() { Id = "clinician-1", Name = "Eligible PT" }])
             .Add(component => component.AvailableVisitTypes, hasActiveCatalog
                 ? new[] { new NewAppointmentModal.VisitTypeOption { Id = activeId, Name = "Active custom visit", DurationMinutes = 30 } }
                 : Array.Empty<NewAppointmentModal.VisitTypeOption>())
@@ -91,6 +92,106 @@ public sealed class AppointmentComponentsTests : TestContext
             })
             .Add(component => component.InitialValues, new NewAppointmentModal.AppointmentFormData { AppointmentType = "Follow Up" }));
         Assert.Equal(exactId.ToString(), cut.Find("#appointmentType").GetAttribute("value"));
+    }
+
+    [Fact]
+    public void NewAppointmentModal_CleansAccessibilityBeforeNotifyingParentOfClose()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        var module = JSInterop.SetupModule("./_content/PTDoc.UI/js/modal.js");
+        module.Mode = JSRuntimeMode.Loose;
+        var closed = false;
+        var cut = RenderComponent<NewAppointmentModal>(parameters => parameters
+            .Add(value => value.IsOpen, true)
+            .Add(value => value.IsOpenChanged, open =>
+            {
+                if (!open)
+                {
+                    Assert.NotEmpty(module.Invocations["unregisterEscapeHandler"]);
+                    closed = true;
+                }
+            }));
+        cut.WaitForAssertion(() => Assert.NotEmpty(module.Invocations["registerEscapeHandler"]));
+        cut.Find(".btn-cancel").Click();
+        cut.WaitForAssertion(() => Assert.True(closed));
+    }
+
+    [Theory]
+    [InlineData(3, 8, 2)]
+    [InlineData(11, 1, 1)]
+    public void Scheduler_DisablesDstGapOrAmbiguousSlot_AndReturnsClinicWallTime(int month, int day, int disabledHour)
+    {
+        var clinicianId = Guid.NewGuid();
+        AppointmentSlotSelection? selected = null;
+        var date = new DateTime(2026, month, day);
+        var cut = RenderComponent<ClinicianScheduler>(parameters => parameters
+            .Add(value => value.SelectedDate, date)
+            .Add(value => value.StartHour, 0).Add(value => value.EndHour, 4)
+            .Add(value => value.DisplayTimeZone, TimeZoneInfo.FindSystemTimeZoneById("America/New_York"))
+            .Add(value => value.Clinicians, new List<ClinicianSchedule> { new() { ClinicianId = clinicianId, Name = "Synthetic PT", IsSchedulable = true } })
+            .Add(value => value.OnSlotSelected, slot => selected = slot));
+        var slots = cut.FindAll(".appointment-slot");
+        Assert.True(slots[disabledHour].HasAttribute("disabled"));
+        slots[3].Click();
+        Assert.NotNull(selected);
+        Assert.Equal(clinicianId, selected!.ClinicianId);
+        Assert.Equal(date, selected.Date);
+        Assert.Equal(TimeSpan.FromHours(3), selected.Time);
+        Assert.Contains("America/New_York", slots[3].GetAttribute("aria-label"));
+    }
+
+    [Theory]
+    [InlineData(3, 8, 6, 60, 3, "50.0000%")]
+    [InlineData(11, 1, 5, 120, 2, "25.0000%")]
+    [InlineData(11, 1, 5, 60, 1, "0.0000%")]
+    public void Scheduler_DstCardUsesClinicEndpointsAndDetailsKeepElapsedDuration(
+        int month, int day, int startHourUtc, int elapsedMinutes, int endHourLocal, string expectedHeight)
+    {
+        var start = new DateTime(2026, month, day, startHourUtc, 30, 0, DateTimeKind.Utc);
+        var clinicianId = Guid.NewGuid();
+        AppointmentDetailViewModel? detail = null;
+        var cut = RenderComponent<ClinicianScheduler>(parameters => parameters
+            .Add(value => value.SelectedDate, start.Date)
+            .Add(value => value.StartHour, 0)
+            .Add(value => value.EndHour, 4)
+            .Add(value => value.DisplayTimeZone, TimeZoneInfo.FindSystemTimeZoneById("America/New_York"))
+            .Add(value => value.Clinicians, new List<ClinicianSchedule> { new() { ClinicianId = clinicianId } })
+            .Add(value => value.Appointments, new List<AppointmentListItemResponse>
+            {
+                new() { Id = Guid.NewGuid(), ClinicianId = clinicianId, StartTimeUtc = start, EndTimeUtc = start.AddMinutes(elapsedMinutes) }
+            })
+            .Add(value => value.OnAppointmentSelected, appointment => detail = appointment));
+
+        var card = cut.Find(".appointment-block");
+        Assert.Equal($"top: 37.5000%; height: {expectedHeight};", card.GetAttribute("style"));
+        Assert.Equal(endHourLocal == 1, card.ClassList.Contains("appointment-block--folded"));
+        card.Click();
+        Assert.NotNull(detail);
+        Assert.Equal(new TimeOnly(1, 30), detail.StartTime);
+        Assert.Equal(new TimeOnly(endHourLocal, 30), detail.EndTime);
+        Assert.Equal(elapsedMinutes, detail.DurationMinutes);
+    }
+
+    [Fact]
+    public void Scheduler_UsesStableClinicianIdsAndClinicZoneForSameNameColumns()
+    {
+        var first = Guid.NewGuid(); var second = Guid.NewGuid();
+        var cut = RenderComponent<ClinicianScheduler>(parameters => parameters
+            .Add(value => value.SelectedDate, new DateTime(2026, 11, 2))
+            .Add(value => value.DisplayTimeZone, TimeZoneInfo.FindSystemTimeZoneById("America/New_York"))
+            .Add(value => value.Clinicians, new List<ClinicianSchedule>
+            {
+                new() { ClinicianId = first, Name = "Same Name", IsSchedulable = true },
+                new() { ClinicianId = second, Name = "Same Name", IsSchedulable = true }
+            })
+            .Add(value => value.Appointments, new List<AppointmentListItemResponse>
+            {
+                new() { Id = Guid.NewGuid(), ClinicianId = second, ClinicianName = "Same Name", PatientName = "Synthetic", StartTimeUtc = new(2026, 11, 2, 15, 0, 0, DateTimeKind.Utc), EndTimeUtc = new(2026, 11, 2, 15, 45, 0, DateTimeKind.Utc) }
+            }));
+        var columns = cut.FindAll(".clinician-column");
+        Assert.Empty(columns[0].QuerySelectorAll(".appointment-block"));
+        Assert.Single(columns[1].QuerySelectorAll(".appointment-block"));
+        Assert.Contains("10:00 AM", columns[1].TextContent);
     }
 
     [Fact]

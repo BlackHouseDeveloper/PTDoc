@@ -48,6 +48,7 @@
                                    OnSelectedClinicianIdChanged="HandleSelectedWeekClinicianChanged"
                                    OnViewChanged="HandleViewChanged"
                                    SelectedDate="@selectedDate"
+                                   TodayDate="@ClinicToday"
                                    OnPrevDay="HandlePrevDay"
                                    OnNextDay="HandleNextDay"
                                    OnToday="HandleToday"
@@ -65,10 +66,14 @@
                                     SelectedDate="@selectedDate"
                                     Clinicians="@schedulerClinicians"
                                     Appointments="@visibleAppointments"
+                                    OccupancyAppointments="@appointmentDirectory"
                                     View="@selectedView"
                                     WeekGrouping="@weekGrouping"
                                     Filter="@currentFilter"
                                     OnAppointmentSelected="@HandleAppointmentSelected"
+                                    OnSlotSelected="@HandleSlotSelected"
+                                    SelectedWeekClinicianId="@(Guid.TryParse(selectedWeekClinicianId, out var selectedClinicianGuid) ? selectedClinicianGuid : null)"
+                                    DisplayTimeZone="@clinicTimeZone"
                                     AppointmentStatusOverrides="@appointmentStatusOverrides"
                                     HasActiveFilters="@HasActiveFilters"
                                     ShowEmptyState="@(!isLoadingAppointments && visibleAppointments.Count == 0)"
@@ -133,7 +138,10 @@
 @code {
     private AppointmentsView selectedView = AppointmentsView.Today;
     private AppointmentsWeekGrouping weekGrouping = AppointmentsWeekGrouping.Clinician;
-    private DateTime selectedDate = DateTime.Today;
+    private DateTime selectedDate;
+    private TimeZoneInfo clinicTimeZone = TimeZoneInfo.Local;
+    private bool hasLoadedClinicTimeZone;
+    private DateTime ClinicToday => TimeZoneInfo.ConvertTime(Clock.GetUtcNow(), clinicTimeZone).Date;
     private bool isFiltersOpen = false;
     private AppointmentsFilter currentFilter = new();
     private bool isNewAppointmentModalOpen = false;
@@ -174,6 +182,7 @@
     private bool showNeedsNoteOnly;
     private string? lastAppliedRouteQuery;
     private IJSObjectReference? navigationModule;
+    private string? slotFocusTarget;
     private ClaimsPrincipal currentUser = new(new ClaimsIdentity());
     private Guid? currentUserId;
     private string selectedWeekClinicianId = string.Empty;
@@ -198,6 +207,7 @@
     private bool IsPtOrPtaUser => currentUser.IsInRole(Roles.PT) || currentUser.IsInRole(Roles.PTA);
     private bool ShowWeekClinicianSelector => selectedView == AppointmentsView.Week && IsAdminUser;
 
+    [Inject] private TimeProvider Clock { get; set; } = default!;
     [Inject] private NavigationManager NavigationManager { get; set; } = default!;
     [Inject] private IJSRuntime JS { get; set; } = default!;
     [Inject] private AuthenticationStateProvider AuthenticationStateProvider { get; set; } = default!;
@@ -211,6 +221,8 @@
 
     protected override async Task OnInitializedAsync()
     {
+        clinicTimeZone = Clock.LocalTimeZone;
+        selectedDate = ClinicToday;
         NavigationManager.LocationChanged += HandleLocationChanged;
         await LoadUserContextAsync();
         ApplyRouteQuery();
@@ -276,6 +288,13 @@
             await InvokeAsync(StateHasChanged);
         }
 
+        if (!IsAnyModalOpen && slotFocusTarget is { } targetId)
+        {
+            slotFocusTarget = null;
+            navigationModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/PTDoc.UI/js/navigation.js");
+            await navigationModule.InvokeVoidAsync("focusById", targetId, "appointment-schedule");
+        }
+
         if (!shouldNormalizeRouteAction)
         {
             return;
@@ -331,7 +350,7 @@
 
     private async Task HandleToday()
     {
-        selectedDate = DateTime.Today;
+        selectedDate = ClinicToday;
         await LoadAppointmentsAsync();
     }
 
@@ -344,13 +363,25 @@
     private void HandleNewAppointment()
     {
         isRescheduleMode = false;
-        appointmentFormInitialValues = null;
+        appointmentFormInitialValues = new() { AppointmentDate = selectedDate.Date, AppointmentTime = new TimeSpan(9, 0, 0), DurationMinutes = 45 };
         appointmentBeingEditedId = null;
         preferredAppointmentPatientId = null;
         initialSendIntakePatientId = null;
         pendingSendIntakePatient = null;
         isResumingAppointmentModalAfterChild = false;
         isNewAppointmentModalOpen = true;
+    }
+
+    private void HandleSlotSelected(AppointmentSlotSelection slot)
+    {
+        if (!availableClinicians.Any(value => value.Id == slot.ClinicianId.ToString("D"))) return;
+        HandleNewAppointment();
+        slotFocusTarget = AppointmentSlotSelection.GetElementId(slot.ClinicianId, slot.Date, slot.Time);
+        appointmentFormInitialValues = new()
+        {
+            ClinicianId = slot.ClinicianId.ToString("D"), AppointmentDate = slot.Date,
+            AppointmentTime = slot.Time, DurationMinutes = 45
+        };
     }
 
     private void HandleAddPatientRequested(NewAppointmentModal.AppointmentFormData appointmentDraft)
@@ -493,8 +524,11 @@
             }
 
             UpsertAppointment(savedAppointment);
+            if (slotFocusTarget is not null)
+            {
+                slotFocusTarget = $"appointment-{savedAppointment.Id:N}";
+            }
             appointmentBeingEditedId = null;
-            appointmentFormInitialValues = null;
             isRescheduleMode = false;
             ToastService.ShowSuccess($"{patientName} {actionVerb} for {formData.AppointmentDate:MMM d, yyyy} at {appointmentTime}.");
             return true;
@@ -617,7 +651,7 @@
     {
         if (selectedView == AppointmentsView.Today)
         {
-            return selectedDate.Date == DateTime.Today.Date
+            return selectedDate.Date == ClinicToday
                 ? "Today's Appointments"
                 : $"Appointments for {selectedDate:MMM d, yyyy}";
         }
@@ -743,7 +777,7 @@
         if (string.Equals(dateRange, "today", StringComparison.OrdinalIgnoreCase))
         {
             selectedView = AppointmentsView.Today;
-            selectedDate = DateTime.Today;
+            selectedDate = ClinicToday;
             return;
         }
 
@@ -752,7 +786,7 @@
             || string.Equals(dateRange, "all", StringComparison.OrdinalIgnoreCase))
         {
             selectedView = AppointmentsView.Week;
-            selectedDate = DateTime.Today;
+            selectedDate = ClinicToday;
         }
     }
 
@@ -881,6 +915,19 @@
             var (startDate, endDate) = GetAppointmentLoadWindow();
             var overview = await AppointmentService.GetOverviewAsync(startDate, endDate);
 
+            clinicTimeZone = string.IsNullOrWhiteSpace(overview.ClinicTimeZoneId)
+                ? Clock.LocalTimeZone : TimeZoneInfo.FindSystemTimeZoneById(overview.ClinicTimeZoneId);
+            if (!hasLoadedClinicTimeZone)
+            {
+                selectedDate = ClinicToday;
+                hasLoadedClinicTimeZone = true;
+                var clinicWindow = GetAppointmentLoadWindow();
+                if (clinicWindow != (startDate, endDate))
+                {
+                    overview = await AppointmentService.GetOverviewAsync(clinicWindow.StartDate, clinicWindow.EndDate);
+                }
+            }
+
             appointmentDirectory.Clear();
             appointmentDirectory.AddRange(overview.Appointments);
             appointmentStatusOverrides.Clear();
@@ -895,20 +942,6 @@
                     Name = clinician.DisplayName
                 })
                 .ToList();
-
-            if (availableClinicians.Count == 0)
-            {
-                availableClinicians = appointmentDirectory
-                    .Where(appointment => appointment.ClinicianId.HasValue && !string.IsNullOrWhiteSpace(appointment.ClinicianName))
-                    .GroupBy(appointment => appointment.ClinicianId!.Value)
-                    .Select(group => new NewAppointmentModal.ClinicianOption
-                    {
-                        Id = group.Key.ToString(),
-                        Name = group.First().ClinicianName
-                    })
-                    .OrderBy(clinician => clinician.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-            }
 
             RebuildSchedulerState();
         }
@@ -1167,10 +1200,6 @@
             .ThenBy(appointment => appointment.PatientName)
             .ToList();
 
-        var visibleClinicianKeys = new HashSet<string>(
-            visibleAppointments.Select(GetClinicianIdentityKey),
-            StringComparer.OrdinalIgnoreCase);
-
         var appointmentCountsByClinician = visibleAppointments
             .GroupBy(GetClinicianIdentityKey, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
@@ -1181,29 +1210,26 @@
                 Schedule = new ClinicianSchedule
                 {
                     Id = index + 1,
+                    ClinicianId = clinician.Id,
+                    IsSchedulable = true,
                     Name = FormatClinicianDisplayName(clinician.DisplayName),
                     AppointmentCount = appointmentCountsByClinician.GetValueOrDefault(clinician.Id.ToString("D"), 0)
                 },
                 Key = clinician.Id.ToString("D")
             })
-            .Where(item => selectedView == AppointmentsView.Week || visibleClinicianKeys.Contains(item.Key))
             .Select(item => item.Schedule)
             .ToList();
 
-        if (schedulerClinicians.Count == 0)
+        // Historical assignees remain readable without becoming new scheduling choices.
+        foreach (var group in visibleAppointments.GroupBy(GetClinicianIdentityKey, StringComparer.OrdinalIgnoreCase))
         {
-            schedulerClinicians = visibleAppointments
-                .Select(GetEffectiveClinicianName)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-                .Select((name, index) => new ClinicianSchedule
-                {
-                    Id = index + 1,
-                    Name = name,
-                    AppointmentCount = visibleAppointments.Count(appointment =>
-                        string.Equals(GetEffectiveClinicianName(appointment), name, StringComparison.OrdinalIgnoreCase))
-                })
-                .ToList();
+            var first = group.First();
+            if (schedulerClinicians.Any(value => value.ClinicianId == first.ClinicianId && first.ClinicianId.HasValue)) continue;
+            schedulerClinicians.Add(new ClinicianSchedule
+            {
+                Id = schedulerClinicians.Count + 1, ClinicianId = first.ClinicianId,
+                Name = GetEffectiveClinicianName(first), AppointmentCount = group.Count(), IsSchedulable = false
+            });
         }
     }
 
@@ -1216,6 +1242,10 @@
                 Id = clinician.Id.ToString("D"),
                 Name = FormatClinicianDisplayName(clinician.DisplayName)
             })
+            .Concat(appointmentDirectory.Where(value => value.ClinicianId.HasValue).Select(value => new WeekClinicianFilterOption
+            {
+                Id = value.ClinicianId!.Value.ToString("D"), Name = FormatClinicianDisplayName(value.ClinicianName) + " (history)"
+            }))
             .DistinctBy(option => option.Id, StringComparer.OrdinalIgnoreCase)
             .OrderBy(option => option.Name, StringComparer.OrdinalIgnoreCase));
     }
@@ -1333,44 +1363,15 @@
         }
 
         appointmentStatusOverrides.Remove(appointment.Id.ToString("D"));
-        EnsureClinicianOption(appointment);
         RebuildSchedulerState();
-    }
-
-    private void EnsureClinicianOption(AppointmentListItemResponse appointment)
-    {
-        if (!appointment.ClinicianId.HasValue || string.IsNullOrWhiteSpace(appointment.ClinicianName))
-        {
-            return;
-        }
-
-        var clinicianId = appointment.ClinicianId.Value;
-        if (clinicianDirectory.All(clinician => clinician.Id != clinicianId))
-        {
-            clinicianDirectory.Add(new AppointmentClinicianResponse
-            {
-                Id = clinicianId,
-                DisplayName = TrimClinicianPrefix(appointment.ClinicianName)
-            });
-        }
-
-        var clinicianIdValue = clinicianId.ToString();
-        if (availableClinicians.All(clinician => !string.Equals(clinician.Id, clinicianIdValue, StringComparison.OrdinalIgnoreCase)))
-        {
-            availableClinicians.Add(new NewAppointmentModal.ClinicianOption
-            {
-                Id = clinicianIdValue,
-                Name = FormatClinicianDisplayName(appointment.ClinicianName)
-            });
-        }
     }
 
     private AppointmentDetailViewModel ToAppointmentDetailViewModel(AppointmentListItemResponse appointment)
     {
         var localStart = ToLocalTime(appointment.StartTimeUtc);
-        var localEnd = ToLocalTime(appointment.EndTimeUtc);
-        var durationMinutes = (int)Math.Round((localEnd - localStart).TotalMinutes);
+        var durationMinutes = (int)Math.Round((appointment.EndTimeUtc - appointment.StartTimeUtc).TotalMinutes);
 
+        TimeOnly? clinicEndTime = durationMinutes > 0 ? TimeOnly.FromDateTime(ToLocalTime(appointment.EndTimeUtc)) : null;
         if (durationMinutes <= 0)
         {
             durationMinutes = 45;
@@ -1387,6 +1388,7 @@
             ClinicianName = FormatClinicianDisplayName(appointment.ClinicianName),
             AppointmentDate = localStart.Date,
             StartTime = TimeOnly.FromDateTime(localStart),
+            ClinicEndTime = clinicEndTime,
             DurationMinutes = durationMinutes,
             AppointmentType = appointment.AppointmentType,
             VisitTypeId = appointment.VisitTypeId,
@@ -1664,13 +1666,13 @@
         return null;
     }
 
-    private static DateTime ToLocalTime(DateTime utcTime)
+    private DateTime ToLocalTime(DateTime utcTime)
     {
         var normalizedUtc = utcTime.Kind == DateTimeKind.Utc
             ? utcTime
             : DateTime.SpecifyKind(utcTime, DateTimeKind.Utc);
 
-        return normalizedUtc.ToLocalTime();
+        return TimeZoneInfo.ConvertTimeFromUtc(normalizedUtc, clinicTimeZone);
     }
 
     private void HandleLocationChanged(object? sender, LocationChangedEventArgs args)

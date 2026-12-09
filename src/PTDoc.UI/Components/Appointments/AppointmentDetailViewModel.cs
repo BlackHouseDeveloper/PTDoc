@@ -26,7 +26,8 @@ public sealed class AppointmentDetailViewModel
     public string Notes { get; init; } = string.Empty;
     public DateTime LastModifiedUtc { get; init; }
 
-    public TimeOnly EndTime => StartTime.AddMinutes(DurationMinutes);
+    public TimeOnly? ClinicEndTime { get; init; }
+    public TimeOnly EndTime => ClinicEndTime ?? StartTime.AddMinutes(DurationMinutes);
 
     public bool IsEvaluationAppointment =>
         AppointmentType.Contains("Evaluation", StringComparison.OrdinalIgnoreCase);

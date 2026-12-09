@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Client review Plan 16
+
+- Appointment details display the saved end instant in clinic time across both daylight-saving transitions. Schedule cards use the span on the clinic clock while the visit duration continues to show elapsed minutes.
+
+- Today and Week show eligible clinicians with empty schedules. Selecting a slot prefills the clinician and clinic-local date and time. Filtered bookings still occupy their slots, and the first load fetches the displayed clinic week across a time-zone boundary.
+- Scheduling checks the assignee’s active PT/PTA grant in the selected clinic and preserves historical bookings after a grant is revoked. Closing the appointment form restores keyboard focus to the slot or saved appointment. [Plan 16 verification](client-review/plan-16.md#verification-performed)
+
 ### Changed - Patient registration and authorization history
 
 - Add Patient no longer asks for an authorization number or requirement decision. The chart’s insurance workflow shows saved authorization details without a requirement selector. Unrelated edits preserve the original requirement value and legacy payer fields.

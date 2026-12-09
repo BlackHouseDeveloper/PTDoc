@@ -52,6 +52,7 @@ public static class MauiProgram
         builder.Services.AddScoped<IUserService, MauiUserService>();
         builder.Services.AddScoped<AuthenticatedHttpMessageHandler>();
         builder.Services.AddScoped<IThemeService, MauiThemeService>();
+        builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IViewportDiagnosticsService, DisabledViewportDiagnosticsService>();
         builder.Services.AddSingleton<IConnectivityService, MauiConnectivityService>();
         builder.Services.AddSingleton<LocalSyncCoordinator>();

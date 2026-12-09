@@ -27,6 +27,68 @@ public sealed class AppointmentApiIntegrationTests : IClassFixture<PtDocApiFacto
         _factory = factory;
     }
 
+    [Theory]
+    [InlineData(3, 8, 14)]
+    [InlineData(11, 1, 15)]
+    public async Task SchedulingRoster_RestrictsAssigneesAndPreservesClinicTimeAcrossDst(int month, int day, int utcHour)
+    {
+        using var factory = await _factory.CreateClinicScopedFactoryAsync();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var clinicId = PtDocApiFactory.AuthorizationClinicId;
+        var clinic = await db.Clinics.SingleAsync(value => value.Id == clinicId);
+        clinic.TimeZoneId = "America/New_York";
+        var foreignClinic = new Clinic { Name = "Synthetic Foreign", Slug = $"foreign-{Guid.NewGuid():N}", OrganizationId = clinic.OrganizationId };
+        // This account is administrative at home and explicitly granted PT in the scheduling clinic.
+        var pt = new User { Username = $"pt-{Guid.NewGuid():N}", Role = Roles.Admin, ClinicId = foreignClinic.Id, FirstName = "Synthetic", LastName = "PT", PinHash = "test-only" };
+        var pta = new User { Username = $"pta-{Guid.NewGuid():N}", Role = Roles.PTA, ClinicId = clinicId, FirstName = "Synthetic", LastName = "PTA", PinHash = "test-only" };
+        var admin = new User { Username = $"admin-{Guid.NewGuid():N}", Role = Roles.Admin, ClinicId = clinicId, LicenseNumber = "license-does-not-grant-role", PinHash = "test-only" };
+        var foreign = new User { Username = $"foreign-{Guid.NewGuid():N}", Role = Roles.PT, ClinicId = foreignClinic.Id, PinHash = "test-only" };
+        var inactive = new User { Username = $"inactive-{Guid.NewGuid():N}", Role = Roles.PT, ClinicId = clinicId, IsActive = false, PinHash = "test-only" };
+        var patient = new Patient { ClinicId = clinicId, FirstName = "Synthetic", LastName = "DST", DateOfBirth = new(1990, 1, 1) };
+        db.AddRange(foreignClinic, pt, pta, admin, foreign, inactive, patient,
+            new ClinicMembership { ClinicId = clinicId, UserId = pt.Id, Role = Roles.PT });
+        var sunday = await db.ClinicBusinessHours.SingleAsync(value => value.ClinicId == clinicId && value.DayOfWeek == DayOfWeek.Sunday);
+        sunday.IsOpen = true;
+        sunday.StartLocalTime = new(0, 0);
+        sunday.EndLocalTime = new(23, 0);
+        await db.SaveChangesAsync();
+        using var client = CreateClientWithRole(factory, Roles.Admin);
+        var date = new DateTime(2026, month, day);
+        var overview = await client.GetFromJsonAsync<AppointmentsOverviewResponse>($"/api/v1/appointments?startDate={date:yyyy-MM-dd}&endDate={date:yyyy-MM-dd}");
+        Assert.NotNull(overview);
+        Assert.Equal("America/New_York", overview!.ClinicTimeZoneId);
+        Assert.Contains(overview.Clinicians, value => value.Id == pt.Id);
+        Assert.Contains(overview.Clinicians, value => value.Id == pta.Id);
+        Assert.DoesNotContain(overview.Clinicians, value => value.Id == admin.Id || value.Id == foreign.Id || value.Id == inactive.Id);
+        foreach (var id in new[] { admin.Id, foreign.Id, inactive.Id })
+        {
+            using var rejected = await client.PostAsJsonAsync("/api/v1/appointments", new CreateAppointmentRequest
+            { PatientId = patient.Id, ClinicianId = id, AppointmentType = "Follow-up", AppointmentDate = date, AppointmentTime = TimeSpan.FromHours(10), DurationMinutes = 45 });
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        }
+        using var accepted = await client.PostAsJsonAsync("/api/v1/appointments", new CreateAppointmentRequest
+        { PatientId = patient.Id, ClinicianId = pt.Id, AppointmentType = "Follow-up", AppointmentDate = date, AppointmentTime = TimeSpan.FromHours(10), DurationMinutes = 45 });
+        Assert.Equal(HttpStatusCode.Created, accepted.StatusCode);
+        var saved = await accepted.Content.ReadFromJsonAsync<AppointmentListItemResponse>();
+        Assert.Equal(new DateTime(2026, month, day, utcHour, 0, 0, DateTimeKind.Utc), saved!.StartTimeUtc);
+        using var invalid = await client.PostAsJsonAsync("/api/v1/appointments", new CreateAppointmentRequest
+        { PatientId = patient.Id, ClinicianId = pta.Id, AppointmentType = "Follow-up", AppointmentDate = date, AppointmentTime = TimeSpan.FromHours(month == 3 ? 2.5 : 1.5), DurationMinutes = 45 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        var grant = await db.ClinicMemberships.SingleAsync(value => value.UserId == pt.Id && value.ClinicId == clinicId);
+        grant.IsActive = false;
+        await db.SaveChangesAsync();
+        var afterRevocation = await client.GetFromJsonAsync<AppointmentsOverviewResponse>($"/api/v1/appointments?startDate={date:yyyy-MM-dd}&endDate={date:yyyy-MM-dd}");
+        Assert.Contains(afterRevocation!.Appointments, value => value.Id == saved.Id && value.ClinicianId == pt.Id);
+        Assert.DoesNotContain(afterRevocation.Clinicians, value => value.Id == pt.Id);
+        using var revoked = await client.PostAsJsonAsync("/api/v1/appointments", new CreateAppointmentRequest
+        { PatientId = patient.Id, ClinicianId = pt.Id, AppointmentType = "Follow-up", AppointmentDate = date, AppointmentTime = TimeSpan.FromHours(12), DurationMinutes = 45 });
+        Assert.Equal(HttpStatusCode.BadRequest, revoked.StatusCode);
+        Assert.Contains("ClinicianId", await revoked.Content.ReadAsStringAsync());
+        db.ChangeTracker.Clear();
+        Assert.Single(await db.Appointments.Where(value => value.PatientId == patient.Id).ToListAsync());
+    }
+
     [Fact]
     public async Task AppointmentsOverview_ReturnsVisitWorkflowStatus_FromLinkedNotes()
     {
