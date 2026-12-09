@@ -26,13 +26,15 @@ namespace PTDoc.Tests.UI.Pages;
 [Trait("Category", "CoreCi")]
 public sealed class NoteWorkspacePageTests : TestContext
 {
+    private readonly TestAuthorizationContext authorization;
+
     public NoteWorkspacePageTests()
     {
         Services.AddLogging();
         Services.AddSingleton<IIntakeReferenceDataCatalogService, IntakeReferenceDataCatalogService>();
         Services.AddSingleton<IToastService, ToastService>();
 
-        var authorization = this.AddTestAuthorization();
+        authorization = this.AddTestAuthorization();
         authorization.SetAuthorized("test-user");
         authorization.SetRoles(Roles.PT);
         authorization.SetPolicies(AuthorizationPolicies.HepRead);
@@ -45,6 +47,27 @@ public sealed class NoteWorkspacePageTests : TestContext
             .Setup(service => service.GetHepTrackingAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<HepTrackingObservationResponse>());
         Services.AddSingleton(integrationClient.Object);
+    }
+
+    [Fact]
+    public async Task HandoffCannotOpenWhenAnEditArrivesDuringItsSave()
+    {
+        var handoffs = new Mock<INoteHandoffService>(MockBehavior.Strict);
+        Services.AddSingleton(handoffs.Object);
+        var (cut, notes, autosave, _) = RenderFailedSaveNavigationNote(enableHandoff: true);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saved = new TaskCompletionSource<NoteWorkspaceSaveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        notes.Setup(service => service.SaveDraftAsync(It.IsAny<NoteWorkspaceDraft>(), It.IsAny<CancellationToken>()))
+            .Returns((NoteWorkspaceDraft _, CancellationToken _) => { started.TrySetResult(); return saved.Task; });
+        await cut.InvokeAsync(autosave.MarkDirty);
+        var open = cut.FindAll("button").Single(button => button.TextContent == "Send to clinician").ClickAsync(new MouseEventArgs());
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cut.InvokeAsync(autosave.MarkDirty);
+        saved.SetResult(new NoteWorkspaceSaveResult { Success = true, NoteId = Guid.Parse(cut.Instance.NoteId!), Status = NoteStatus.Draft });
+        await open;
+        Assert.Contains("Save the note successfully before sending it.", cut.Markup);
+        Assert.Empty(cut.FindAll(".handoff-dialog"));
+        handoffs.VerifyNoOtherCalls();
     }
 
     [Theory]
@@ -354,7 +377,7 @@ public sealed class NoteWorkspacePageTests : TestContext
 
     private (IRenderedComponent<global::PTDoc.UI.Pages.Patient.NoteWorkspacePage> Cut,
         Mock<INoteWorkspaceService> Service, DraftAutosaveService Autosave, NavigationManager Navigation)
-        RenderFailedSaveNavigationNote()
+        RenderFailedSaveNavigationNote(bool enableHandoff = false)
     {
         var patientId = Guid.NewGuid();
         var noteId = Guid.NewGuid();
@@ -382,6 +405,10 @@ public sealed class NoteWorkspacePageTests : TestContext
             });
         notes.Setup(item => item.SaveDraftAsync(It.IsAny<NoteWorkspaceDraft>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new NoteWorkspaceSaveResult { Success = false, ErrorMessage = "Synthetic save failure." });
+        if (enableHandoff)
+        {
+            authorization.SetPolicies(AuthorizationPolicies.HepRead, AuthorizationPolicies.NoteWrite);
+        }
         Services.AddAuthorizationCore();
         Services.AddSingleton<IOutcomeMeasureRegistry>(new OutcomeMeasureRegistry());
         Services.AddSingleton<AuthenticationStateProvider>(new TestAuthenticationStateProvider(Roles.PT));

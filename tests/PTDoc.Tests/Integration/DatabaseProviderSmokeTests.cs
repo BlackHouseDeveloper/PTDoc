@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using PTDoc.Api.Patients;
 using PTDoc.Application.DTOs;
@@ -26,6 +27,7 @@ using PTDoc.Infrastructure.Data.Migrations;
 using PTDoc.Infrastructure.Outcomes;
 using PTDoc.Infrastructure.ReferenceData;
 using PTDoc.Infrastructure.Services;
+using PTDoc.Infrastructure.Settings;
 using Xunit;
 
 namespace PTDoc.Tests.Integration;
@@ -772,10 +774,43 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
         Assert.Single(savedNote.ObjectiveMetrics);
         Assert.Equal(note.Id, savedOverride.NoteId);
 
+        await AssertHandoffTransactionAsync(context, savedNote, user);
         await AssertVisitTypeRequiresClinicAsync(context, patient.Id, user.Id);
         await AssertAppointmentOverlapGuardAsync(context, clinic.Id, patient.Id, user.Id, appointment);
         var otherClinicId = await AssertReminderDispatchClinicBoundaryAsync(context, clinic.Id, appointment);
         await AssertScheduleBlockClinicianBoundaryAsync(context, clinic.Id, otherClinicId, user.Id);
+    }
+
+    private static async Task AssertHandoffTransactionAsync(ApplicationDbContext db, ClinicalNote note, User sender)
+    {
+        var recipient = new User { Username = $"handoff-{Guid.NewGuid():N}", Role = Roles.PTA, ClinicId = note.ClinicId };
+        db.Users.Add(recipient);
+        await db.SaveChangesAsync();
+        var identity = new Mock<IIdentityContextAccessor>();
+        identity.Setup(item => item.TryGetCurrentUserId()).Returns(sender.Id);
+        var tenant = new Mock<ITenantContextAccessor>();
+        tenant.Setup(item => item.GetCurrentClinicId()).Returns(note.ClinicId);
+        NoteHandoffService Service(ApplicationDbContext context) => new(context, identity.Object, tenant.Object,
+            new PermissionEvaluator(context, NullLogger<PermissionEvaluator>.Instance));
+        var service = Service(db);
+        var version = (await service.GetAsync(note.Id)).Value!.NoteVersionUtc;
+        var command = new SendNoteHandoffRequest(Guid.NewGuid(), recipient.Id, NoteHandoffKind.Reassignment, version, 0);
+        if (!db.Database.IsSqlite())
+        {
+            // Independent connections use the same retry strategy as the API.
+            await using var first = CreateSiblingProviderContext(db, enableRetry: true);
+            await using var second = CreateSiblingProviderContext(db, enableRetry: true);
+            var receipts = await Task.WhenAll(Service(first).SendAsync(note.Id, command), Service(second).SendAsync(note.Id, command));
+            Assert.All(receipts, receipt => Assert.Equal(NoteHandoffStatus.Succeeded, receipt.Status));
+            Assert.Equal(receipts[0], receipts[1]);
+        }
+        else
+        {
+            Assert.Equal(NoteHandoffStatus.Succeeded, (await service.SendAsync(note.Id, command)).Status);
+        }
+        Assert.Equal(NoteHandoffStatus.Succeeded, (await service.SendAsync(note.Id, command)).Status);
+        Assert.Equal(1, await db.NoteHandoffs.CountAsync(item => item.ClinicalNoteId == note.Id));
+        Assert.Equal(1, await db.UserNotifications.CountAsync(item => item.UserId == recipient.Id && item.Id == command.RequestId));
     }
 
     private static async Task AssertVisitTypeRequiresClinicAsync(
@@ -948,7 +983,7 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
             StringComparison.Ordinal);
     }
 
-    private static ApplicationDbContext CreateSiblingProviderContext(ApplicationDbContext context)
+    private static ApplicationDbContext CreateSiblingProviderContext(ApplicationDbContext context, bool enableRetry = false)
     {
         var connectionString = context.Database.GetConnectionString()
             ?? throw new InvalidOperationException("The configured database provider has no connection string.");
@@ -958,13 +993,21 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
         {
             optionsBuilder.UseSqlServer(
                 connectionString,
-                builder => builder.MigrationsAssembly("PTDoc.Infrastructure.Migrations.SqlServer"));
+                builder =>
+                {
+                    builder.MigrationsAssembly("PTDoc.Infrastructure.Migrations.SqlServer");
+                    if (enableRetry) builder.EnableRetryOnFailure();
+                });
         }
         else if (context.Database.IsNpgsql())
         {
             optionsBuilder.UseNpgsql(
                 connectionString,
-                builder => builder.MigrationsAssembly("PTDoc.Infrastructure.Migrations.Postgres"));
+                builder =>
+                {
+                    builder.MigrationsAssembly("PTDoc.Infrastructure.Migrations.Postgres");
+                    if (enableRetry) builder.EnableRetryOnFailure();
+                });
         }
         else
         {

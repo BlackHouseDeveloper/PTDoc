@@ -962,6 +962,7 @@ public partial class ApplicationDbContext : DbContext
         // Configure UserNotification
         modelBuilder.Entity<UserNotification>(entity =>
         {
+            entity.HasQueryFilter(e => CurrentClinicId == null || e.ClinicId == null || e.ClinicId == CurrentClinicId);
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => new { e.UserId, e.IsArchived });
             entity.HasIndex(e => e.Timestamp);

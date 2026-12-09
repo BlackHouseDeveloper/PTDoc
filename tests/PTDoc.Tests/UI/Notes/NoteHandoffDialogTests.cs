@@ -67,6 +67,18 @@ public sealed class NoteHandoffDialogTests : TestContext
     }
 
     [Fact]
+    public void WorkspaceVersionChangedAfterReview_BlocksNewCommand()
+    {
+        var cut = RenderComponent<NoteHandoffDialog>(p => p.Add(c => c.NoteId, noteId)
+            .Add(c => c.CanConfirm, _ => false));
+        cut.Find("button").Click();
+        cut.Find("select[id$='-recipient']").Change(recipient.ToString());
+        cut.Find(".btn--primary").Click();
+        Assert.Contains("reload the note before sending", cut.Markup);
+        service.Verify(s => s.SendAsync(It.IsAny<Guid>(), It.IsAny<SendNoteHandoffRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public void SaveFailure_DoesNotOpenOrSend()
     {
         var cut = RenderComponent<NoteHandoffDialog>(p => p.Add(c => c.NoteId, noteId).Add(c => c.BeforeOpen, () => Task.FromResult(false)));

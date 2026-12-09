@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added - Client review Plan 18
 
+- Clinician handoffs use current clinic memberships and capabilities. The review dialog ties responsibility to the displayed handoff sequence and requires a saved, current workspace before confirming a new send. The handoff migration follows the merged insurance migration on all three providers. [Plan 18 review and evidence](client-review/plan-18.md#december-9-review-against-main)
 - Added same-clinic PT-to-PTA and PTA-to-PT collaboration/reassignment for all saved note states, with atomic idempotent in-app notifications and explicit responsible-clinician tracking. Existing edit permissions, PT final-signing/co-sign rules and signed clinical evidence remain unchanged. Added provider migrations, concurrency/tenancy tests and an accessible shared workspace dialog. Fixed the reproduced zero-height notification list so recipients can open handoff links.
 
 ### Changed - Client review Plan 16

@@ -1,16 +1,34 @@
-# Plan PR 18: Define clinician handoff and shared-treatment sign-off
+# Plan 18 — PT/PTA collaboration and reassignment
 
-**Implemented** — only the changes and checks listed below are claimed.
-
-- Requirements: R041, R042
-- Original plan status: Needs Clarification
-- Branch: `codex/plan-18-clinician-handoff`
-- Base: `main`
-- Expected GitHub number: #172; actual: assigned by GitHub at publication
+- Requirements R041 and R042
+- [Pull request #174](https://github.com/BlackHouseDeveloper/PTDoc/pull/174)
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-18)
-- Inspected main: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
 
-## Current evidence and changes
+## December 9 review against main
+
+The current base is `f4795cd99b9a30cbd8bd980bf9145977ddef76be`. The October implementation was published at `23d8d16e8d44e871737b9dbbcfea23a7a50b9154`. Only the Plan 18 feature commit was replayed. The local and published pre-rebase commits are preserved as recovery branches.
+
+| Finding | Classification | Disposition in the rebased checkout |
+| --- | --- | --- |
+| [Responsibility could precede the reviewed sequence](https://github.com/BlackHouseDeveloper/PTDoc/pull/174#discussion_r4378066168) | Valid | Discovery captures the sequence before looking up the last reassignment at or below that sequence. A SQLite regression inserts a reassignment between reads and checks that the original sequence conflicts on send. |
+| [New edits could remain dirty after the pre-handoff save](https://github.com/BlackHouseDeveloper/PTDoc/pull/174#discussion_r4378066256) | Valid | The workspace rechecks the patient/note route and persistence state after the save. New commands check the displayed version before confirmation. A workspace regression introduces another edit while the save is pending. |
+| [Review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/174#pullrequestreview-5653155133) | Duplicate | The two summary links point to the two inline findings. GitHub returned one review, two unresolved threads and zero conversation comments. The accessible review body contained no additional “Previously missed” findings. |
+
+The follow-up pass checked all pages of the GitHub review, thread and conversation APIs, the rendered PR review, and the [Copilot review job](https://github.com/BlackHouseDeveloper/PTDoc/actions/runs/40334384627). Both threads remain open and current on the published head. No additional suppressed or “Previously missed” finding was exposed. The job listed no artifacts, and the separate session page returned “Page not found,” so private session-only findings could not be verified. The local index has no unmerged paths. GitHub still reports a conflict for the published pre-rebase head.
+
+The service uses the selected clinic's active membership role, checks the associated organization grant and evaluates the configured clinical capabilities. Send authorization occurs inside the transaction. The recipient inbox respects the selected clinic for clinic-scoped notifications. The workspace cleans up keyboard handlers on close and route disposal and restores focus to the send button. Responsibility remains append-only workflow history.
+
+### Current verification
+
+- The SQLite, SQL Server and PostgreSQL snapshots equal current main after removing the two handoff entity blocks from each. Each migration designer has the same model body as its snapshot. The additive migration follows `PolicyVisitLimits` and creates one table and four distinct indexes. Downgrade removes the handoff table and its history. Back up that history before a data-bearing downgrade.
+- Static comparison and Git whitespace checks passed. Package restore and pinned EF tool restore passed. The new provider smoke assertions run after the existing SQL Server/PostgreSQL downgrade and re-upgrade rehearsal and exercise concurrent duplicate handoffs with separate connections.
+- `dotnet format <project> --no-restore --verify-no-changes --verbosity minimal` passed for Core, Application, Infrastructure, API, UI, Web, MAUI, all three migration projects and PTDoc.Tests. The MAUI workspace loader emitted a warning. The test formatter identified eight whitespace diagnostics in the new evidence assertions and passed after the targeted correction.
+- A disposable copy of the synthetic PT/PTA browser fixture passed SQLite `PRAGMA quick_check` and reports `PolicyVisitLimits` as its most recent migration. Docker reported that its daemon was unavailable.
+- The developer confirmed that the local build and test commands passed for the rebased working tree. The confirmation did not specify individual test filters or counts.
+- EF model drift, live SQL Server and PostgreSQL migration checks, and browser acceptance still await current results. The results below describe the October implementation.
+
+## October implementation and historical evidence
+
 
 ### Implemented workflow
 
@@ -113,7 +131,7 @@ Additive handoff history stores sender, recipient, purpose, note version and seq
 
 The user-approved matrix above resolves the original decision gate. Handoffs never grant editing/signing rights; protect signed evidence and validate provider migrations before rollout.
 
-## Verification performed
+## Historical verification on the October implementation
 
 | Command/check | Result |
 | --- | --- |
@@ -134,9 +152,9 @@ The user-approved matrix above resolves the original decision gate. Handoffs nev
 | Local Playwright CLI Chromium synthetic handoff acceptance | PASS: PT collaboration → PTA inbox → exact signed note → PTA reassignment to PT → responsibility reload; two events/two notifications, unchanged signed evidence. Inbox list 0px defect reproduced and fixed to 121px; final 390/768/1440 widths, Tab/Enter/Escape and background restoration passed. |
 | python3 workflow.py check 18; git diff --check | PASS: requirements, documentation sections, local links, sensitive-path and whitespace checks. |
 
-## Remaining acceptance work
+## October acceptance and rollout record
 
-All four bounded handoff acceptance criteria are verified with the approved matrix. Actual SQL Server/Postgres database upgrades/concurrency, native MAUI device publishing and full assistive-technology/client acceptance remain rollout/platform checks and are not claimed. No external notification channels, production data, deployments or merges were used.
+At the October head, all four bounded handoff acceptance criteria are verified with the approved matrix. Actual SQL Server/Postgres database upgrades/concurrency, native MAUI device publishing and full assistive-technology/client acceptance remain rollout/platform checks and are not claimed. No external notification channels, production data, deployments or merges were used.
 
 ## Publication and merge boundary
 

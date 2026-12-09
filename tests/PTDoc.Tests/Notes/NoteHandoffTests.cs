@@ -1,4 +1,6 @@
+using System.Data.Common;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -66,6 +68,10 @@ public sealed class NoteHandoffTests
     }
 
     [Theory]
+    [InlineData("revoked-organization")]
+    [InlineData("inactive-clinic")]
+    [InlineData("inactive-organization")]
+    [InlineData("revoked-sender")]
     [InlineData("recipient-inactive")]
     [InlineData("recipient-same-role")]
     [InlineData("recipient-admin")]
@@ -82,12 +88,18 @@ public sealed class NoteHandoffTests
     {
         await using var f = await Fixture.CreateAsync();
         var foreign = new Clinic { Name = "Foreign", Slug = "foreign" }; f.Db.Clinics.Add(foreign);
+        var recipientGrant = await f.Db.ClinicMemberships.SingleAsync(item => item.UserId == f.Pta.Id);
+        var senderGrant = await f.Db.ClinicMemberships.SingleAsync(item => item.UserId == f.Pt.Id);
+        if (scenario == "revoked-organization") (await f.Db.OrganizationMemberships.SingleAsync(item => item.UserId == f.Pta.Id)).IsActive = false;
+        if (scenario == "inactive-clinic") f.Clinic.IsActive = false;
+        if (scenario == "inactive-organization") (await f.Db.Organizations.SingleAsync(item => item.Id == f.Clinic.OrganizationId)).IsActive = false;
+        if (scenario == "revoked-sender") senderGrant.IsActive = false;
         if (scenario == "recipient-inactive") f.Pta.IsActive = false;
-        if (scenario == "recipient-same-role") f.Pta.Role = Roles.PT;
-        if (scenario == "recipient-admin") f.Pta.Role = Roles.Admin;
-        if (scenario == "recipient-other-clinic") f.Pta.ClinicId = foreign.Id;
+        if (scenario == "recipient-same-role") recipientGrant.Role = Roles.PT;
+        if (scenario == "recipient-admin") recipientGrant.Role = Roles.Admin;
+        if (scenario == "recipient-other-clinic") { f.Pta.ClinicId = foreign.Id; recipientGrant.IsActive = false; }
         if (scenario == "sender-inactive") f.Pt.IsActive = false;
-        if (scenario == "sender-admin") f.Pt.Role = Roles.Admin;
+        if (scenario == "sender-admin") senderGrant.Role = Roles.Admin;
         if (scenario == "foreign-note") f.Note.ClinicId = foreign.Id;
         if (scenario == "foreign-patient") f.Patient.ClinicId = foreign.Id;
         if (scenario.Contains("denied"))
@@ -155,11 +167,107 @@ public sealed class NoteHandoffTests
         await using var f = await Fixture.CreateAsync(); var service = f.Service(f.Db, f.Pt.Id);
         await service.SendAsync(f.Note.Id, f.Command(f.Pta.Id) with { Kind = NoteHandoffKind.Reassignment });
         var foreign = new Clinic { Name = "Other clinic", Slug = "other-clinic" }; f.Db.Clinics.Add(foreign);
+        (await f.Db.ClinicMemberships.SingleAsync(member => member.UserId == f.Pta.Id)).IsActive = false;
         f.Pta.ClinicId = foreign.Id; await f.Db.SaveChangesAsync();
         var context = (await service.GetAsync(f.Note.Id)).Value!;
         Assert.Equal(f.Pta.Id, context.ResponsibleClinician!.Id);
         Assert.Equal("Previously assigned clinician (no longer in this clinic)", context.ResponsibleClinician.Name);
         Assert.Empty(context.Recipients);
+    }
+
+    [Fact]
+    public async Task SelectedClinicMembershipDeterminesRoleForSenderAndRecipient()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var other = new Clinic { Name = "Other home", Slug = "other-home" };
+        f.Db.Clinics.Add(other);
+        f.Pt.ClinicId = other.Id;
+        f.Pt.Role = Roles.Billing;
+        f.Pta.ClinicId = other.Id;
+        f.Pta.Role = Roles.Admin;
+        await f.Db.SaveChangesAsync();
+        var service = f.Service(f.Db, f.Pt.Id);
+        Assert.Equal(Roles.PTA, Assert.Single((await service.GetAsync(f.Note.Id)).Value!.Recipients).Role);
+        Assert.Equal(NoteHandoffStatus.Succeeded, (await service.SendAsync(f.Note.Id, f.Command(f.Pta.Id))).Status);
+    }
+
+    [Fact]
+    public async Task ReassignmentBetweenHistoryReadsCannotAuthorizeAnUnreviewedSequence()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var writer = f.Service(f.Db, f.Pt.Id);
+        var command = f.Command(f.Pta.Id);
+        var interceptor = new InterleavedHistoryRead(async () =>
+            Assert.Equal(NoteHandoffStatus.Succeeded, (await writer.SendAsync(f.Note.Id,
+                command with { Kind = NoteHandoffKind.Reassignment })).Status));
+        await using var readerDb = f.CreateDb(null, interceptor);
+        var reader = f.Service(readerDb, f.Pt.Id);
+        var reviewed = (await reader.GetAsync(f.Note.Id)).Value!;
+        Assert.Equal(0, reviewed.Sequence);
+        Assert.Null(reviewed.ResponsibleClinician);
+        Assert.Equal(NoteHandoffStatus.Conflict, (await reader.SendAsync(f.Note.Id,
+            command with { RequestId = Guid.NewGuid(), ExpectedSequence = reviewed.Sequence })).Status);
+        Assert.Equal(f.Pta.Id, (await reader.GetAsync(f.Note.Id)).Value!.ResponsibleClinician!.Id);
+    }
+
+    private sealed class InterleavedHistoryRead(Func<Task> write) : DbCommandInterceptor
+    {
+        private int reads;
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"NoteHandoffs\"", StringComparison.Ordinal) && ++reads == 2)
+                await write();
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task ReassignmentPreservesSignatureRowsAndRecordedOutcomeEvidence()
+    {
+        await using var f = await Fixture.CreateAsync();
+        f.Db.Signatures.Add(new Signature
+        {
+            NoteId = f.Note.Id,
+            SignedByUserId = f.Pt.Id,
+            Role = Roles.PT,
+            SignatureHash = "synthetic-signature",
+            AttestationText = "Synthetic attestation",
+            ConsentAccepted = true,
+            IntentConfirmed = true
+        });
+        f.Db.OutcomeMeasureResults.Add(new OutcomeMeasureResult
+        {
+            ClinicId = f.Clinic.Id,
+            PatientId = f.Patient.Id,
+            NoteId = f.Note.Id,
+            ClinicianId = f.Pt.Id,
+            MeasureType = OutcomeMeasureType.LEFS,
+            Score = 54
+        });
+        await f.Db.SaveChangesAsync();
+        f.Db.ChangeTracker.Clear();
+        var signature = JsonSerializer.Serialize(await f.Db.Signatures.AsNoTracking().SingleAsync());
+        var outcome = JsonSerializer.Serialize(await f.Db.OutcomeMeasureResults.AsNoTracking().SingleAsync());
+        var service = f.Service(f.Db, f.Pt.Id);
+        Assert.Equal(NoteHandoffStatus.Succeeded, (await service.SendAsync(f.Note.Id,
+            f.Command(f.Pta.Id) with { Kind = NoteHandoffKind.Reassignment })).Status);
+        Assert.Equal(signature, JsonSerializer.Serialize(await f.Db.Signatures.AsNoTracking().SingleAsync()));
+        Assert.Equal(outcome, JsonSerializer.Serialize(await f.Db.OutcomeMeasureResults.AsNoTracking().SingleAsync()));
+    }
+
+    [Fact]
+    public async Task HandoffNotificationIsVisibleOnlyInItsClinic()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var sent = await f.Service(f.Db, f.Pt.Id).SendAsync(f.Note.Id, f.Command(f.Pta.Id));
+        Assert.Equal(NoteHandoffStatus.Succeeded, sent.Status);
+        var tenant = new Mock<ITenantContextAccessor>();
+        tenant.Setup(item => item.GetCurrentClinicId()).Returns(Guid.NewGuid());
+        await using var scoped = f.CreateDb(tenant.Object);
+        Assert.Empty(await scoped.UserNotifications.Where(item => item.UserId == f.Pta.Id).ToListAsync());
+        tenant.Setup(item => item.GetCurrentClinicId()).Returns(f.Clinic.Id);
+        Assert.Equal(sent.Value!.RequestId, (await scoped.UserNotifications.SingleAsync(item => item.UserId == f.Pta.Id)).Id);
     }
 
     [Fact]
@@ -183,7 +291,7 @@ public sealed class NoteHandoffTests
         public Patient Patient { get; } = new() { FirstName = "Synthetic", LastName = "HandoffPatient", DateOfBirth = new(1990, 1, 1) };
         public ClinicalNote Note { get; } = new() { NoteType = NoteType.Daily, NoteStatus = NoteStatus.Signed, ContentJson = "{\"evidence\":\"preserve\"}", SignatureHash = "synthetic-hash", SignedUtc = DateTime.UtcNow, LastModifiedUtc = DateTime.UtcNow, DateOfService = DateTime.Today };
         public ApplicationDbContext Db { get; private set; } = null!;
-        public ApplicationDbContext CreateDb() => new(new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite($"Data Source={path};Pooling=False").Options);
+        public ApplicationDbContext CreateDb(ITenantContextAccessor? tenant = null, params IInterceptor[] interceptors) => new(new DbContextOptionsBuilder<ApplicationDbContext>().AddInterceptors(interceptors).UseSqlite($"Data Source={path};Pooling=False").Options, tenant);
         public NoteHandoffService Service(ApplicationDbContext db, Guid actor, bool noTenant = false)
         {
             var identity = new Mock<IIdentityContextAccessor>(); identity.Setup(x => x.TryGetCurrentUserId()).Returns(actor);

@@ -5,6 +5,7 @@ using PTDoc.Application.Services;
 using PTDoc.Application.Settings;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.Data;
+using PTDoc.Infrastructure.Identity;
 
 namespace PTDoc.Infrastructure.Services;
 
@@ -13,25 +14,27 @@ public sealed class NoteHandoffService(ApplicationDbContext db, IIdentityContext
 {
     public async Task<NoteHandoffResult<NoteHandoffContext>> GetAsync(Guid noteId, CancellationToken cancellationToken = default)
     {
-        var actor = await GetActorAsync(cancellationToken);
+        if (tenant.GetCurrentClinicId() is not Guid clinicId || identity.TryGetCurrentUserId() is not Guid userId)
+            return new(NoteHandoffStatus.Forbidden);
+        var actor = await GetActorAsync(clinicId, userId, cancellationToken);
         if (actor is null) return new(NoteHandoffStatus.Forbidden);
-        var clinicId = actor.ClinicId!.Value;
         var note = await GetNoteAsync(noteId, clinicId, cancellationToken);
         if (note is null) return new(NoteHandoffStatus.NotFound);
-        var users = await db.Users.AsNoTracking().Where(u => u.ClinicId == clinicId && u.IsActive)
-            .OrderBy(u => u.LastName).ThenBy(u => u.FirstName).ThenBy(u => u.Id).ToListAsync(cancellationToken);
-        var recipients = new List<NoteHandoffClinician>();
-        // Permission is role-scoped; evaluate once for the one permitted opposite role.
-        var oppositeRole = OppositeRole(actor.Role);
-        if (await CanReadAsync(clinicId, oppositeRole, cancellationToken))
-            recipients.AddRange(users.Where(u => RolePermissionCatalog.NormalizeRole(u.Role) == oppositeRole).Select(ToClinician));
-        var responsibility = await Events(noteId, clinicId).Where(e => e.Kind == NoteHandoffKind.Reassignment)
+
+        // Responsibility belongs to the same reviewed history as the optimistic sequence.
+        var sequence = await SequenceAsync(noteId, clinicId, cancellationToken);
+        var responsibility = await Events(noteId, clinicId)
+            .Where(e => e.Sequence <= sequence && e.Kind == NoteHandoffKind.Reassignment)
             .OrderByDescending(e => e.Sequence).Select(e => (Guid?)e.RecipientUserId).FirstOrDefaultAsync(cancellationToken);
-        var responsible = responsibility is null ? null : await db.Users.AsNoTracking()
-            .SingleOrDefaultAsync(u => u.Id == responsibility && u.ClinicId == clinicId, cancellationToken);
-        return new(NoteHandoffStatus.Succeeded, new(noteId, Utc(note.LastModifiedUtc),
-            await SequenceAsync(noteId, clinicId, cancellationToken), responsible is not null ? ToClinician(responsible)
-                : responsibility.HasValue ? new(responsibility.Value, "Previously assigned clinician (no longer in this clinic)", "") : null, recipients));
+        var members = await Members(clinicId).ToListAsync(cancellationToken);
+        var responsible = responsibility.HasValue
+            ? members.Find(member => member.Id == responsibility)
+                ?? new(responsibility.Value, "Previously assigned clinician (no longer in this clinic)", "")
+            : null;
+        var oppositeRole = OppositeRole(actor.Role);
+        var recipients = await CanReadAsync(clinicId, oppositeRole, cancellationToken)
+            ? members.Where(member => member.Role == oppositeRole).ToList() : [];
+        return new(NoteHandoffStatus.Succeeded, new(noteId, Utc(note.LastModifiedUtc), sequence, responsible, recipients));
     }
 
     public async Task<NoteHandoffResult<NoteHandoffReceipt>> SendAsync(Guid noteId, SendNoteHandoffRequest request,
@@ -46,13 +49,12 @@ public sealed class NoteHandoffService(ApplicationDbContext db, IIdentityContext
         // and payload check make the entire retry safe, including the in-app notification.
         return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
-            var actor = await GetActorAsync(cancellationToken);
-            if (actor is null) return new NoteHandoffResult<NoteHandoffReceipt>(NoteHandoffStatus.Forbidden);
-            var clinicId = actor.ClinicId!.Value;
-            try { return await SendOnceAsync(noteId, clinicId, actor, request, cancellationToken); }
+            if (tenant.GetCurrentClinicId() is not Guid clinicId || identity.TryGetCurrentUserId() is not Guid userId)
+                return new NoteHandoffResult<NoteHandoffReceipt>(NoteHandoffStatus.Forbidden);
+            try { return await SendOnceAsync(noteId, clinicId, userId, request, cancellationToken); }
             catch (DbUpdateException)
             {
-                var replay = await FindReplayAsync(noteId, clinicId, actor.Id, request, cancellationToken);
+                var replay = await FindReplayAsync(noteId, clinicId, userId, request, cancellationToken);
                 if (replay is not null) return replay;
                 if (await SequenceAsync(noteId, clinicId, cancellationToken) != request.ExpectedSequence)
                     return new(NoteHandoffStatus.Conflict);
@@ -61,18 +63,19 @@ public sealed class NoteHandoffService(ApplicationDbContext db, IIdentityContext
         });
     }
 
-    private async Task<NoteHandoffResult<NoteHandoffReceipt>> SendOnceAsync(Guid noteId, Guid clinicId, User actor,
+    private async Task<NoteHandoffResult<NoteHandoffReceipt>> SendOnceAsync(Guid noteId, Guid clinicId, Guid userId,
         SendNoteHandoffRequest request, CancellationToken ct)
     {
         // Serializes the note-version read against clinical edits without updating the clinical row.
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var actor = await GetActorAsync(clinicId, userId, ct);
+        if (actor is null) return new(NoteHandoffStatus.Forbidden);
         var note = await GetNoteAsync(noteId, clinicId, ct);
         if (note is null) return new(NoteHandoffStatus.NotFound);
         var replay = await FindReplayAsync(noteId, clinicId, actor.Id, request, ct);
         if (replay is not null) return replay;
-        var recipient = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == request.RecipientUserId
-            && u.ClinicId == clinicId && u.IsActive, ct);
-        if (recipient is null || RolePermissionCatalog.NormalizeRole(recipient.Role) != OppositeRole(actor.Role)
+        var recipient = await Members(clinicId, request.RecipientUserId).SingleOrDefaultAsync(ct);
+        if (recipient is null || recipient.Role != OppositeRole(actor.Role)
             || !await CanReadAsync(clinicId, recipient.Role, ct)) return new(NoteHandoffStatus.Forbidden);
         if (Utc(note.LastModifiedUtc) != request.ExpectedNoteVersionUtc
             || await SequenceAsync(noteId, clinicId, ct) != request.ExpectedSequence)
@@ -119,16 +122,21 @@ public sealed class NoteHandoffService(ApplicationDbContext db, IIdentityContext
         }
     }
 
-    private async Task<User?> GetActorAsync(CancellationToken ct)
+    private IQueryable<NoteHandoffClinician> Members(Guid clinicId, Guid? userId = null) =>
+        from member in ClinicMembershipAccess.ActiveMemberships(db, clinicId).AsNoTracking()
+        join user in db.Users on member.UserId equals user.Id
+        where user.IsActive && (userId == null || user.Id == userId)
+        orderby user.LastName, user.FirstName, user.Id
+        select new NoteHandoffClinician(user.Id, (user.FirstName + " " + user.LastName).Trim(),
+            RolePermissionCatalog.NormalizeRole(member.Role));
+
+    private async Task<NoteHandoffClinician?> GetActorAsync(Guid clinicId, Guid userId, CancellationToken ct)
     {
-        var clinicId = tenant.GetCurrentClinicId();
-        var userId = identity.TryGetCurrentUserId();
-        if (clinicId is null || userId is null) return null;
-        var actor = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId && u.ClinicId == clinicId && u.IsActive, ct);
-        if (actor is null || RolePermissionCatalog.NormalizeRole(actor.Role) is not (Roles.PT or Roles.PTA)) return null;
-        var write = await permissions.EvaluateAsync(clinicId.Value, actor.Role,
+        var actor = await Members(clinicId, userId).SingleOrDefaultAsync(ct);
+        if (actor?.Role is not (Roles.PT or Roles.PTA)) return null;
+        var write = await permissions.EvaluateAsync(clinicId, actor.Role,
             CapabilityKey.ClinicalNotesCreate, PermissionLevel.Edit, true, ct);
-        return write.EffectiveAllowed && await CanReadAsync(clinicId.Value, actor.Role, ct) ? actor : null;
+        return write.EffectiveAllowed && await CanReadAsync(clinicId, actor.Role, ct) ? actor : null;
     }
 
     private async Task<bool> CanReadAsync(Guid clinicId, string role, CancellationToken ct) =>
@@ -152,7 +160,6 @@ public sealed class NoteHandoffService(ApplicationDbContext db, IIdentityContext
     }
     private static NoteHandoffResult<NoteHandoffReceipt> Success(NoteHandoff e) =>
         new(NoteHandoffStatus.Succeeded, new(e.Id, e.Sequence, e.RecipientUserId, e.Kind));
-    private static NoteHandoffClinician ToClinician(User u) => new(u.Id, $"{u.FirstName} {u.LastName}".Trim(), RolePermissionCatalog.NormalizeRole(u.Role));
     private static string OppositeRole(string role) => RolePermissionCatalog.NormalizeRole(role) == Roles.PT ? Roles.PTA : Roles.PT;
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 }
