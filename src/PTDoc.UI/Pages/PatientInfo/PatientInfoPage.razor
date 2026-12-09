@@ -41,6 +41,12 @@
                 <PatientProviderRelationshipsPanel PatientId="@normalizedPatientId" />
             }
 
+            @if (!string.IsNullOrWhiteSpace(Vm.PatientRecordAuthorizationNumber)
+                && Vm.PatientRecordAuthorizationNumber != loadedPayerInfo?.AuthorizationNumber)
+            {
+                <p>Patient record authorization number: <strong>@Vm.PatientRecordAuthorizationNumber</strong></p>
+            }
+
             @if (hasSavedPayerDetails)
             {
                 <details class="pi-previous-insurance" inert="@(refreshingPayerDetails ? string.Empty : null)">
@@ -69,7 +75,6 @@
             <AuthorizationDetailsPanel Embedded="true"
                 Model="@Vm.Authorization"
                 ModelChanged="@(m => { Vm.Authorization = m; })"
-                AuthorizationRequired="@Vm.AdditionalSettings.AuthorizationRequired"
                 FieldErrors="@GetPanelErrors("auth")"
                 OnAnyFieldChanged="HandleFieldChanged" />
 
@@ -256,6 +261,7 @@
 
         Vm = new PatientInfoPageVm
         {
+            PatientRecordAuthorizationNumber = patient.AuthorizationNumber,
             PatientDisplayName = patient.FirstName + " " + patient.LastName,
             PatientPayer = new PatientPayerInfoVm
             {
@@ -307,7 +313,6 @@
             },
             AdditionalSettings = new AdditionalAuthorizationSettingsVm
             {
-                AuthorizationRequired = payer?.AuthorizationRequired ?? string.Empty,
                 AuthorizationStatus = payer?.AuthorizationStatus ?? string.Empty,
                 AuthorizationType = payer?.AuthorizationType ?? string.Empty,
                 ReAuthorizationDueDate = payer?.ReAuthorizationDueDate ?? string.Empty,
@@ -511,7 +516,6 @@
                 PrimaryCareProviderName = Vm.SupportingDocs.PrimaryCareProviderName,
                 ReferringPhysicianName = Vm.SupportingDocs.ReferringPhysicianName,
                 PhysicianNpiNumber = Vm.SupportingDocs.PhysicianNpiNumber,
-                AuthorizationRequired = Vm.AdditionalSettings.AuthorizationRequired,
                 AuthorizationStatus = Vm.AdditionalSettings.AuthorizationStatus,
                 AuthorizationType = Vm.AdditionalSettings.AuthorizationType,
                 ReAuthorizationDueDate = Vm.AdditionalSettings.ReAuthorizationDueDate,
@@ -638,7 +642,6 @@
         public string? PrimaryCareProviderName { get; set; }
         public string? ReferringPhysicianName { get; set; }
         public string? PhysicianNpiNumber { get; set; }
-        public string? AuthorizationRequired { get; set; }
         public string? AuthorizationStatus { get; set; }
         public string? AuthorizationType { get; set; }
         public string? ReAuthorizationDueDate { get; set; }
@@ -687,7 +690,6 @@
             },
             "additionalSettings" => new HashSet<string>(StringComparer.Ordinal)
             {
-                "authRequired",
                 "authStatus",
                 "authType",
                 "reauthDate",

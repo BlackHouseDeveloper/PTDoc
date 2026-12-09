@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Patient registration and authorization history
+
+- Add Patient no longer asks for an authorization number or requirement decision. The chart’s insurance workflow shows saved authorization details without a requirement selector. Unrelated edits preserve the original requirement value and legacy payer fields.
+- PR #171 verified registration and TalkBack on Android, and sign-in on the iPhone simulator and a development-signed Mac Catalyst app. Physical iPhone, Mac installer, VoiceOver and client sign-off remain pending. [Plan 15 verification](client-review/plan-15.md#native-verification-on-december-8)
+- The full solution built in Debug and Release using the interpreter for the Release iOS simulator. The unfiltered suite passed 3,515 tests locally. Its three PostgreSQL-only tests also passed in hosted CI.
+
 ### Changed - Patient insurance and referral editing
 
 - The chart’s insurance entry opens a policy editor for plan year, visit limits, cost sharing, adjuster details and related authorizations. Staff can add, correct or archive individual referrals in the same save. A stale or invalid save keeps the draft available for correction or explicit discard.

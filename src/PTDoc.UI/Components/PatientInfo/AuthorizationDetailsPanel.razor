@@ -3,15 +3,7 @@
 @using PTDoc.UI.Components.PatientInfo.Models
 
 <PatientInfoSectionPanel Embedded="@Embedded" Title="Authorization / PCP Referral Details">
-    @if (!ShouldShowDetails)
-    {
-        <div class="pi-auth-details-empty" role="status">
-            <p>@DetailsPrompt</p>
-        </div>
-    }
-    else
-    {
-        <PatientInfoFormGrid>
+    <PatientInfoFormGrid>
 
         <PatientInfoField Label="Authorization / Referral Number" ForId="pi-auth-number" Error="@GetError("authNumber")">
             <PatientInfoTextInput Id="pi-auth-number"
@@ -56,13 +48,12 @@
         @* Explicit right-column spacer so "units" field stays left-only on desktop *@
         <div class="pi-form-grid-spacer" aria-hidden="true"></div>
 
-        </PatientInfoFormGrid>
+    </PatientInfoFormGrid>
 
-        @* UI-only validation: start date must be <= end date *@
-        @if (!string.IsNullOrEmpty(DateRangeError) && !HasError("authStart") && !HasError("authEnd"))
-        {
-            <p class="pi-auth-date-range-error" role="alert">@DateRangeError</p>
-        }
+    @* UI-only validation: start date must be <= end date *@
+    @if (!string.IsNullOrEmpty(DateRangeError) && !HasError("authStart") && !HasError("authEnd"))
+    {
+        <p class="pi-auth-date-range-error" role="alert">@DateRangeError</p>
     }
 </PatientInfoSectionPanel>
 
@@ -70,29 +61,11 @@
     [Parameter] public bool Embedded { get; set; }
     [Parameter, EditorRequired] public AuthorizationDetailsVm Model { get; set; } = null!;
     [Parameter] public EventCallback<AuthorizationDetailsVm> ModelChanged { get; set; }
-    [Parameter] public string AuthorizationRequired { get; set; } = string.Empty;
     [Parameter] public bool IsReadOnly { get; set; }
     [Parameter] public Dictionary<string, string> FieldErrors { get; set; } = new();
     [Parameter] public EventCallback OnAnyFieldChanged { get; set; }
 
     private string DateRangeError => ValidateDateRange();
-    private bool IsRequiredYes => string.Equals(AuthorizationRequired, "Yes", StringComparison.OrdinalIgnoreCase);
-    private bool IsRequiredNo => string.Equals(AuthorizationRequired, "No", StringComparison.OrdinalIgnoreCase);
-    private bool IsRequiredUnknown => string.Equals(AuthorizationRequired, "Unknown", StringComparison.OrdinalIgnoreCase);
-    private bool HasAnyDetails =>
-        !string.IsNullOrWhiteSpace(Model.AuthorizationNumber) ||
-        !string.IsNullOrWhiteSpace(Model.DateAuthorizationReceived) ||
-        !string.IsNullOrWhiteSpace(Model.AuthorizationStartDate) ||
-        !string.IsNullOrWhiteSpace(Model.AuthorizationEndDate) ||
-        !string.IsNullOrWhiteSpace(Model.NumberOfVisitsOrUnitsAuthorized);
-    private bool ShouldShowDetails => IsRequiredYes || HasAnyDetails;
-    private string DetailsPrompt =>
-        IsRequiredNo
-            ? "Authorization or PCP referral is marked not required for this patient."
-            : IsRequiredUnknown
-                ? "Authorization / PCP referral requirement is marked unknown for this patient. Select Yes to enter details if available."
-                : "Select Yes for Authorization / PCP Referral Required to enter authorization, referral, or prescription details.";
-
     private string GetError(string key) =>
         FieldErrors.TryGetValue(key, out var msg) ? msg : string.Empty;
 
