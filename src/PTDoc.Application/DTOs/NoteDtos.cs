@@ -94,6 +94,34 @@ public sealed class CreateObjectiveMetricRequest
 /// <summary>Response DTO for an objective metric.</summary>
 public sealed class ObjectiveMetricResponse
 {
+    public static ObjectiveMetricResponse FromMetric(ObjectiveMetric metric) => new()
+    {
+        Id = metric.Id,
+        NoteId = metric.NoteId,
+        BodyPart = metric.BodyPart,
+        MetricType = metric.MetricType,
+        Value = metric.Value,
+        Name = metric.Name,
+        NormValue = metric.NormValue,
+        PreviousValue = metric.PreviousValue,
+        MovementId = metric.MovementId,
+        MotionMode = metric.MotionMode,
+        ReferenceDocumentPath = metric.ReferenceDocumentPath,
+        ReferenceVersion = metric.ReferenceVersion,
+        Side = metric.Side,
+        Unit = metric.Unit,
+        IsWNL = metric.IsWNL,
+        LastModifiedUtc = metric.LastModifiedUtc
+    };
+
+    public string? MovementId { get; set; }
+    public RomMotionMode? MotionMode { get; set; }
+    public string? ReferenceDocumentPath { get; set; }
+    public string? ReferenceVersion { get; set; }
+    public string? Name { get; set; }
+    public string? NormValue { get; set; }
+    public string? PreviousValue { get; set; }
+
     public Guid Id { get; set; }
     public Guid NoteId { get; set; }
     public BodyPart BodyPart { get; set; }

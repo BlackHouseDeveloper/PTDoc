@@ -11,6 +11,7 @@ using PTDoc.Application.Sync;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.Compliance;
 using PTDoc.Infrastructure.Data;
+using PTDoc.Infrastructure.Notes.Workspace;
 
 namespace PTDoc.Infrastructure.Services;
 
@@ -136,14 +137,19 @@ public class DailyNoteService : IDailyNoteService
                 ct);
 
         if (note is not null && TryDeserializeWorkspacePayload(note.ContentJson, out var existingWorkspace)
-            && existingWorkspace?.DailyTreatment?.Questionnaire is not null)
+            && (existingWorkspace?.DailyTreatment?.Questionnaire is not null || existingWorkspace?.IntakeOutcomes is not null))
         {
             saveResponse.IsValid = false;
-            saveResponse.Errors = ["This Daily note contains a versioned questionnaire. Open the note workspace to edit it without losing answers."];
+            saveResponse.Errors = ["Open the note workspace to preserve the versioned questionnaire or submitted intake outcome evidence."];
             return saveResponse;
         }
 
         var contentJson = SerializeStoredDailyContent(request.Content, request.DateOfService);
+        var dimensionErrors = ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, contentJson);
+        if (dimensionErrors.Count > 0)
+        {
+            saveResponse.IsValid = false; saveResponse.Errors = dimensionErrors.ToList(); return saveResponse;
+        }
         var cptEntries = (request.Content.CptCodes ?? [])
             .Where(code => !string.IsNullOrWhiteSpace(code.Code))
             .Select(code => new CptCodeEntry
@@ -251,6 +257,8 @@ public class DailyNoteService : IDailyNoteService
                 ItemLabel = sel.ItemLabel
             });
         }
+
+        await ObjectiveMetricPersistence.ReplaceVersionedAsync(_db, note!, ct);
 
         if (request.Override is not null)
         {
@@ -638,7 +646,7 @@ public class DailyNoteService : IDailyNoteService
         if (content.CueTypes?.Any() != true && content.AssistanceLevels?.Any() != true)
             missing.Add("Skilled cueing: document cue types or assistance levels provided.");
 
-        if (content.ObjectiveMeasures?.Any() != true && !content.CurrentPainScore.HasValue && !content.BestPainScore.HasValue && !content.WorstPainScore.HasValue)
+        if (content.ObjectiveMeasures?.Any(m => !string.IsNullOrWhiteSpace(m.Value) || m.IsWithinNormalLimits) != true && !content.CurrentPainScore.HasValue && !content.BestPainScore.HasValue && !content.WorstPainScore.HasValue)
             missing.Add("Measurable data: include at least one objective measurement or pain score.");
 
         if (string.IsNullOrWhiteSpace(content.AssessmentNarrative) && string.IsNullOrWhiteSpace(content.ClinicalInterpretation) && string.IsNullOrWhiteSpace(content.AssessmentComments))
@@ -704,6 +712,13 @@ public class DailyNoteService : IDailyNoteService
         {
             return new DailyNoteContentDto();
         }
+
+        // The public Daily DTO can contain legacy narrative names as well as ROM
+        // rows. Read that explicit contract before the generic narrative migrator.
+        if (content.ValueKind == JsonValueKind.Object &&
+            content.EnumerateObject().Any(p => p.Name.Equals("objectiveMeasures", StringComparison.OrdinalIgnoreCase)) &&
+            !content.EnumerateObject().Any(p => p.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase)))
+            return content.Deserialize<DailyNoteContentDto>(_json) ?? new();
 
         var rawContent = NoteWriteService.NormalizeContentJson(
             NoteType.Daily,
@@ -835,6 +850,7 @@ public class DailyNoteService : IDailyNoteService
 
         return new DailyNoteContentDto
         {
+            MeasurementSchemaVersion = payload.Objective.MeasurementSchemaVersion,
             CurrentPainScore = currentPain,
             BestPainScore = payload.Subjective.BestPainScore > 0 ? payload.Subjective.BestPainScore : null,
             WorstPainScore = payload.Subjective.WorstPainScore > 0 ? payload.Subjective.WorstPainScore : null,
@@ -932,6 +948,7 @@ public class DailyNoteService : IDailyNoteService
             },
             Objective = new WorkspaceObjectiveV2
             {
+                MeasurementSchemaVersion = content.MeasurementSchemaVersion,
                 PrimaryBodyPart = ParseBodyPart(content.BodyParts),
                 Metrics = content.ObjectiveMeasures
                     .Select(MapObjectiveMetric)
@@ -998,7 +1015,7 @@ public class DailyNoteService : IDailyNoteService
 
     private static ObjectiveMeasureEntryDto? MapObjectiveMetric(ObjectiveMetricInputV2 metric)
     {
-        if (string.IsNullOrWhiteSpace(metric.Value))
+        if (string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
         {
             return null;
         }
@@ -1013,8 +1030,15 @@ public class DailyNoteService : IDailyNoteService
                 _ => (int)ObjectiveMeasureType.Other
             },
             BodyPart = metric.BodyPart.ToString(),
+            MovementId = metric.MovementId,
+            MotionMode = metric.MotionMode,
+            Side = metric.Side,
+            Unit = metric.Unit,
+            ReferenceDocumentPath = metric.ReferenceDocumentPath,
+            ReferenceVersion = metric.ReferenceVersion,
             Specificity = string.IsNullOrWhiteSpace(metric.Name) ? null : metric.Name,
             Value = metric.Value,
+            IsWithinNormalLimits = metric.IsWithinNormalLimits,
             BaselineValue = metric.PreviousValue,
             Notes = metric.NormValue
         };
@@ -1022,7 +1046,7 @@ public class DailyNoteService : IDailyNoteService
 
     private static ObjectiveMetricInputV2? MapObjectiveMetric(ObjectiveMeasureEntryDto metric)
     {
-        if (string.IsNullOrWhiteSpace(metric.Value))
+        if (string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
         {
             return null;
         }
@@ -1030,6 +1054,13 @@ public class DailyNoteService : IDailyNoteService
         return new ObjectiveMetricInputV2
         {
             Name = metric.Specificity ?? string.Empty,
+            MovementId = metric.MovementId,
+            MotionMode = metric.MotionMode,
+            Side = metric.Side,
+            Unit = metric.Unit,
+            ReferenceDocumentPath = metric.ReferenceDocumentPath,
+            ReferenceVersion = metric.ReferenceVersion,
+
             BodyPart = ParseBodyPart(metric.BodyPart),
             MetricType = metric.MeasureType switch
             {
@@ -1039,6 +1070,7 @@ public class DailyNoteService : IDailyNoteService
                 _ => MetricType.Other
             },
             Value = metric.Value,
+            IsWithinNormalLimits = metric.IsWithinNormalLimits,
             PreviousValue = metric.BaselineValue,
             NormValue = metric.Notes
         };

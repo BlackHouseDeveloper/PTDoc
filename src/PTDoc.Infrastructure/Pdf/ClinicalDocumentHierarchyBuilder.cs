@@ -184,6 +184,7 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
                 Paragraph("Functional Changes Narrative", BuildDailySubjectiveSummary(daily, workspace))),
             Section("Treatment", ClinicalDocumentSourceKind.Note,
                 BuildDailyTreatmentTable(daily, workspace, context.CptCodes),
+                BuildRangeOfMotionTable(noteData, workspace),
                 Paragraph("Additional Comments", FirstNonEmpty(
                     daily?.AssessmentComments,
                     workspace?.Assessment.AssessmentNarrative,
@@ -404,7 +405,7 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
             Paragraph("Palpation Findings", BuildPalpationSummary(workspace)),
             BuildSpecialTestTable(noteData, workspace),
             BuildManualMuscleTestingTable(workspace),
-            BuildRangeOfMotionTable(workspace),
+            BuildRangeOfMotionTable(noteData, workspace),
             Paragraph("Additional Findings", workspace?.Objective.ClinicalObservationNotes));
     }
 
@@ -417,6 +418,7 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
             Paragraph("Posture Findings", BuildPostureSummary(workspace)),
             Paragraph("Palpation Findings", BuildPalpationSummary(workspace)),
             BuildManualMuscleTestingTable(workspace),
+            BuildRangeOfMotionTable(noteData, workspace),
             Paragraph("Additional Findings", workspace?.Objective.ClinicalObservationNotes));
     }
 
@@ -508,28 +510,22 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
             rows: rows);
     }
 
-    private static ClinicalDocumentNode BuildRangeOfMotionTable(NoteWorkspaceV2Payload? workspace)
+    private static ClinicalDocumentNode BuildRangeOfMotionTable(NoteExportDto noteData, NoteWorkspaceV2Payload? workspace)
     {
-        var rows = workspace?.Objective.Metrics
-            .Where(metric => metric.MetricType == MetricType.ROM)
+        var metrics = workspace?.Objective.Metrics is { Count: > 0 } entries ? entries : noteData.StoredRomMetrics;
+        var rows = metrics.Where(metric => metric.MetricType == MetricType.ROM)
             .Select(metric => Row(
-                metric.BodyPart.ToString(),
-                Fallback(metric.NormValue),
-                Fallback(metric.PreviousValue),
-                Fallback(metric.Value),
-                metric.IsWithinNormalLimits ? "Within Normal Limits" : string.Empty))
-            .ToList() ?? [];
-
+                $"{metric.BodyPart}: {metric.Name}",
+                metric.Side ?? (metric.MotionMode.HasValue && ObjectiveMetricDimensions.IsSpine(metric.BodyPart) ? "Unsided" : "Side not recorded"),
+                metric.MotionMode?.ToString() ?? "Mode not recorded",
+                Fallback(metric.NormValue), Fallback(metric.PreviousValue), Fallback(metric.Value), Fallback(metric.Unit),
+                string.Join("; ", new[] { metric.IsWithinNormalLimits ? "Within Normal Limits" : null,
+                    metric.ReferenceDocumentPath, metric.ReferenceVersion }.Where(v => !string.IsNullOrWhiteSpace(v)))))
+            .ToList();
         return TableNode("Range Of Motion Table", ClinicalDocumentSourceKind.Note,
-            columns:
-            [
-                Column("measure", "Measure"),
-                Column("norm", "Norm"),
-                Column("initial", "Initial"),
-                Column("current", "Current"),
-                Column("comments", "Comments")
-            ],
-            rows: rows);
+            columns: [Column("measure", "Movement"), Column("side", "Side"), Column("mode", "Mode"),
+                Column("norm", "Reference"), Column("initial", "Previous"), Column("current", "Current"),
+                Column("unit", "Unit"), Column("comments", "Reference source / comments")], rows: rows);
     }
 
     private static ClinicalDocumentNode BuildDiagnosisSection(ExportDocumentContext context)

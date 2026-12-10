@@ -1,0 +1,250 @@
+# Plan PR 21: Represent ROM by movement, side and active/passive measurement
+
+**Local verification passed on the replay against main. The Release build, focused regressions, 3,050 CoreCi tests, owning-project formatting, all three database providers and all three browser cases passed.**
+
+- Requirements: R053, R054, R055, R057
+- Original plan status: Ready for Development
+- Branch: `codex/plan-21-rom-dimensions`
+- Base: `main`
+- Expected GitHub number: #175; actual: [#177](https://github.com/BlackHouseDeveloper/PTDoc/pull/177)
+- [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
+- Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
+
+## December 9 review against current main
+
+PR #177 targets `main`. The verification candidate layers only the four published Plan 21 changes and the review fixes on `d83e3141788ec3d764a8d05b01250e827ff544c4` (#174). Both the local October history and the published head `d4f9a6885c46f12de38362049f8ca89d91964568` were preserved before replay. Fifteen checks succeeded on the latter SHA. The current candidate’s local results are recorded in the verification handoff below.
+
+The three provider chains now place `20261210010000_AddObjectiveMetricDimensions` after `20261209010000_AddNoteHandoffs`. Each snapshot and migration target model retains the current main model plus seven nullable properties on ObjectiveMetric. Earlier migration files, including encounter, organization, insurance and handoff migrations, retain their existing IDs and contents. For a disposable database that ran the October branch migrations, start with a fresh main-based fixture. The rehearsal below starts from main's schema.
+
+| GitHub review finding | Classification on published head | Disposition in candidate |
+| --- | --- | --- |
+| [PostgreSQL drops in Up](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018123) | Outdated | The published repair moved all seven drops into Down. The rebased migration retains that split. |
+| [SQL Server drops in Up](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018199) | Outdated | Same provider-specific check on the SQL Server migration. |
+| [Duplicate SQL Server template index](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018268) | Outdated | Up contains only nullable additions to ObjectiveMetrics. The enterprise migration still owns the index. |
+| [Metadata save reverses metric edits](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018339) | Valid | Direct add/update/delete now edit the corresponding versioned JSON in the same save. Ambiguous rows fail closed. A metadata-only generic update preserves relational row IDs. |
+| [Daily loses blank cells](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018398) | Valid | Both Daily mappings retain partially filled cells, WNL, prior values and reference metadata. A blank reference-only row supplies no measured value for medical necessity. |
+| [Incomplete API read projections](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018462) | Valid | Note, chart, direct metric and write responses share one mapping. The HTTP regression edits, deletes and rereads metrics across these routes. |
+| [Duplicate mode and name without an ID](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018544) | Valid | Duplicate detection uses the dimension key with movement-name fallback for mode-bearing rows. Unclassified legacy duplicates remain readable. |
+| [Previous value appears only on load](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018605) | Valid | Draft writes fill only missing comparisons with an unambiguous matching prior measurement before writing JSON and typed rows. Signed reads use recorded ROM evidence. |
+| [History query loads whole notes](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4379018674) | Valid | The lookup restricts patient, clinic, earlier service dates and required regions. It selects the cell dimensions, value and date. |
+| Review overview | Duplicate | Its nine links point to the nine threads above. The API returned one review, zero conversation comments and no additional “Previously missed” section. |
+
+The editor carries row identity through cloned renders and successful save acknowledgements. Clinical DTOs exclude this identity. Changing the selected region preserves previously unknown regions. Shared runtime catalog data supplies the reference and provenance. The MMT/joint-mobility separation belongs to #178.
+
+The updated tests exercise versioned blank cells, the complete comparison key, direct CRUD/metadata-only writes, stored comparisons, serialization boundaries and all provider migration cycles. Generic writes and offline sync check incoming measurement lists before legacy normalization. A regression checks that an unreadable first offline write preserves the draft and its typed rows. The browser case edits six cells, checks their JSON and typed representations, reloads, and reads an already-signed synthetic evaluation. Main includes the navigation/focus fix from #157. The ROM browser cases passed their tab-navigation and labeled-input assertions at 390, 768 and 1440 pixels. The October focus-trap observation is historical.
+
+## October implementation and historical evidence
+
+Implemented R053/R054/R055/R057. Paired-region selections produce four empty Left/Right × Active/Passive cells. Spine produces two unsided modes. Each observation pins its own region; switching the catalog retains all entered rows. The existing combined limb catalog is filtered by its explicit movement prefixes. Reference values and provenance come from the existing runtime catalog, and appear before current measurements. No missing normal values or legacy modes are inferred.
+
+Workspace JSON and typed metrics retain the same identity and values; legacy Daily reads and sync pulls now carry dimensions. Workspace, generic note, legacy Daily and offline writes share validation. Older writers cannot erase a versioned measurement payload. Removed/reordered rows no longer inherit another row's values through positional fallback. Prior comparisons require the complete region/type/movement/side/mode/unit key; ambiguous same-date history is not guessed. Existing signature, clinic, ownership and stale-write checks remain enforced.
+
+Seven nullable columns are added for each provider; existing Side and Unit now flow through all projections. SQLite was upgraded, downgraded and upgraded with populated legacy data: identity, note relationship, value, side, units and timestamp survived, and newly re-added dimensions remained null. SQLite rollback explicitly rebuilds the table because the preceding handwritten migration has no target model. SQL Server/Postgres generated DDL and model-drift checks passed; live engine execution remains a rollout check. Their snapshot helper materialization is required EF scaffolding; indexes already created by the enterprise migration are not recreated.
+
+The PDF ROM table identifies region/movement, side, mode, reference, previous, current, unit and source; historical missing mode is explicitly labelled. Tests cover dimensions, selection, exact-cell persistence, missing units, unknown legacy data, deletion/reorder, older-client protection, stale writes, offline projection and existing PDF regressions.
+
+Rapid browser edits also verified an editor callback issue: stale cloned row references could drop queued changes. The editor now resolves updates/removals by an editor-only row identity retained through render clones; identical-looking legacy observations remain distinct. This identity is deliberately absent from clinical JSON and typed storage. CI provider validation identified that SQL Server/PostgreSQL dimension removals had been included in Up instead of an implemented Down. The migration now keeps all seven nullable dimensions after upgrade and removes them only on downgrade, without recreating an unrelated existing NoteTemplates index. Provider-operation regressions cover both assemblies; SQLite behavior is unchanged.
+
+## Dependencies, blockers and owners
+
+No unresolved implementation prerequisite for the bounded changes; remaining acceptance work is listed below.
+
+## Decisions and options
+
+Use existing runtime-canonical catalog values and provenance. Missing region-specific references remain absent until the clinical owner approves additional content. No optional catalog additions are implemented.
+
+## Development specification
+
+### User Problem
+
+ROM entry does not provide the side and active/passive comparisons needed for clinical documentation.
+
+### Confirmed Requirement
+
+Show relevant movements for selected body regions while allowing additional regions; show normal before current; support applicable left/right comparisons and active/passive current, normal and prior measurements. Spine does not acquire artificial left/right sides.
+
+### Expected Behavior
+
+Each ROM observation has unambiguous region/movement/side/mode context and preserves current/prior values without conflation.
+
+### Scope
+
+Extend the existing metric representation and editor; reuse current region filtering where it already satisfies the request.
+
+### Out of Scope
+
+Inventing normal ranges, inferring active/passive values from legacy data, or interpreting spine side exception as removal of active/passive.
+
+### Implementation Guidance
+
+**Technical Recommendation:** use explicit stable dimensions and units; preserve unknown mode for old records. Coordinate typed metrics and workspace JSON mapping, export and sync. Reference values require approved catalog provenance.
+
+### Data and Migration Considerations
+
+Potential additive metric mode/side mapping across provider migrations and JSON snapshots. Never duplicate a legacy value into both active and passive as measured facts.
+
+### Security and Privacy Considerations
+
+**Technical Recommendation:** maintain clinic/note scope and draft/signature immutability; no patient identifiers in diagnostics.
+
+### Acceptance Criteria
+
+- [ ] **AC1:** Given a paired region, when entering left/right active/passive measurements, then each value survives save/reload in its exact cell.
+- [ ] **AC2:** Given spine, when entering ROM, then no artificial bilateral requirement is imposed and applicable active/passive data remains representable.
+- [ ] **AC3:** Given a selected region plus another added region, when switching between them, then movements and saved values remain correct.
+- [ ] **AC4:** Given a legacy metric without mode, when displayed, then it is not falsely labeled as both active and passive.
+- [ ] **AC5:** Given a ROM row, when viewed, then approved normal/reference information precedes current measurement.
+
+### Rollout and Regression Risks
+
+Clinical mislabeling and legacy data duplication are primary risks. Use additive migration and verify representative old notes.
+
+## Historical verification before the December rebase
+
+| Command/check | Result |
+| --- | --- |
+| dotnet test tests/PTDoc.Tests/PTDoc.Tests.csproj --no-restore --filter 'FullyQualifiedName~ObjectiveMetricDimensionsTests&#124;FullyQualifiedName~RomObservationEditorTests&#124;FullyQualifiedName~NoteWorkspacePayloadMapperTests&#124;FullyQualifiedName~NoteWorkspaceV2ServiceTests&#124;FullyQualifiedName~SyncClientProtocolTests&#124;FullyQualifiedName~DailyNoteServiceTests&#124;FullyQualifiedName~NoteWriteServiceTests&#124;FullyQualifiedName~PdfIntegrationTests' --verbosity minimal -m:1 | 184 passed, 0 failed, 0 skipped. |
+| dotnet build src/PTDoc.Web/PTDoc.Web.csproj --no-restore -m:1; dotnet build src/PTDoc.Api/PTDoc.Api.csproj --no-restore -m:1 | Both succeeded with 0 warnings and 0 errors. |
+| EF_PROVIDER=<sqlite&#124;sqlserver&#124;postgres> dotnet ef migrations has-pending-model-changes -p src/PTDoc.Infrastructure.Migrations.<Sqlite&#124;SqlServer&#124;Postgres> -s src/PTDoc.Api --no-build | All three provider model-drift checks passed; generated provider DDL inspected. |
+| EF_PROVIDER=sqlite dotnet ef database update <AddObjectiveMetricDimensions&#124;preceding migration&#124;AddObjectiveMetricDimensions> -p src/PTDoc.Infrastructure.Migrations.Sqlite -s src/PTDoc.Api --no-build (isolated synthetic databases) | Upgrade/rollback/re-upgrade passed; populated legacy observation, foreign key and index preserved; newly re-added dimensions null. |
+| Task-local Playwright CLI: synthetic Knee/Cervical ROM save/reload; typed/JSON comparison; 390/768/1440 widths; mobile screenshot inspection | All six current/prior cells retained exact region/side/mode; typed rows match JSON; no horizontal overflow; normal/reference precedes current and mobile inputs remain visible. |
+| python3 workflow.py check 21; git diff --check | Requirement/section/local-link/sensitive-path and whitespace checks passed. |
+| dotnet test tests/PTDoc.Tests/PTDoc.Tests.csproj --no-restore --filter 'FullyQualifiedName~StructuredWorkspaceEditorsTests' --verbosity minimal -m:1 | 10 passed after updating inherited ROM assertions for four cells, fixed region identity and read-only reference values; existing MMT behavior unchanged in this lower layer. |
+| dotnet test tests/PTDoc.Tests/PTDoc.Tests.csproj --no-restore --filter 'FullyQualifiedName~RomObservationEditorTests&#124;FullyQualifiedName~StructuredWorkspaceEditorsTests&#124;FullyQualifiedName~NoteWorkspacePayloadMapperTests&#124;FullyQualifiedName~ObjectiveMetricDimensionsTests' --verbosity minimal -m:1 | 57 passed after the rapid-edit correction; includes duplicate legacy row independence across cloned renders. Counts overlap prior suites. |
+| Task-local Playwright CLI: twelve rapid ROM input changes, save, database verification and reload | All six previous/current pairs retained; keyboard Tab works without the pre-existing incomplete-navigation modal; editor-only row identity is absent from clinical JSON. |
+| dotnet test tests/PTDoc.Tests/PTDoc.Tests.csproj --no-restore --filter 'FullyQualifiedName~ObjectiveMetric&#124;FullyQualifiedName~NoteWorkspaceV2ServiceTests&#124;FullyQualifiedName~NoteWorkspacePageTests&#124;FullyQualifiedName~NoteWriteServiceNormalizationTests&#124;FullyQualifiedName~PdfIntegrationTests' --verbosity minimal | PASS 116, including SQL Server/PostgreSQL migration-operation regressions. Live provider CI rerun follows publication. |
+
+## Historical acceptance and rollout notes
+
+AC1–AC5 are verified for the bounded existing-catalog implementation. Reviewer/client confirmation of any additional normal-range sources remains separate. SQL Server/Postgres live migration execution and device publish/install were not performed. Combine model snapshots carefully when integrating the independent Plan 14 and Plan 18 migrations; retain their tables/columns. No merge or deployment performed. Browser keyboard testing reproduced an existing incomplete-note modal focus-trap cleanup race after quick Continue; tracked in Plan 02 navigation follow-up, not claimed fixed here.
+
+## Original publication and merge boundary
+
+No merges, deployments, production-data changes, external messages or review-thread replies/resolutions are authorized. A planning-only PR may be reviewed as documentation; merging it does not complete the feature. Shared subject matter alone does not create a Git stack dependency.
+
+## Current verification handoff
+
+The Release build and focused regressions passed, and all 3,050 CoreCi tests passed. The first formatting run found seven whitespace diagnostics in the Infrastructure history projection. After line-break fixes there and in three regression files, the developer confirmed all owning-project formatting checks passed. The C# syntax trees were equivalent before and after those edits.
+
+The Debug API and Web builds each reported zero warnings and zero errors. The developer confirmed model-drift checks and populated legacy upgrade, downgrade and re-upgrade coverage passed on SQLite, SQL Server and PostgreSQL. All three headed Chromium cases passed at 390, 768 and 1440 pixels. Each case checked six sided or unsided cells, rapid edits, region switching, previous and current values after reload, labels, Tab order, horizontal overflow and an existing signed note.
+
+The initial Release build uses the test project from Core CI, which references Web, API, shared UI and the provider assemblies. The focused filter includes the integration points touched by the replay. The project formatting loop includes all five Core CI owners, shared UI and the three migration projects.
+
+Current lightweight checks passed for whitespace in the incremental diff, the tracked configuration secret scan, C# 12 syntax parsing of the 41 changed C# files, and discovery of three Chromium cases. Each new designer has the same model body as its provider snapshot. Removing exactly the seven new property blocks from each snapshot produces the corresponding main snapshot byte-for-byte. The following commands reproduce the local checks.
+
+### Release build, regressions and formatting
+
+```bash
+(
+  set -e
+  cd "$(git rev-parse --show-toplevel)"
+  export Jwt__SigningKey="$(openssl rand -hex 32)"
+  export IntakeInvite__SigningKey="$(openssl rand -hex 32)"
+  tests=tests/PTDoc.Tests/PTDoc.Tests.csproj
+  dotnet restore "$tests"
+  dotnet build "$tests" --no-restore --configuration Release
+  dotnet test "$tests" --no-build -c Release --verbosity normal \
+    --filter 'FullyQualifiedName~ObjectiveMetric|FullyQualifiedName~RomMetricEndpointTests|FullyQualifiedName~RomObservationEditorTests|FullyQualifiedName~StructuredWorkspaceEditorsTests|FullyQualifiedName~NoteWorkspacePayloadMapperTests|FullyQualifiedName~NoteWorkspaceApiServiceTests|FullyQualifiedName~NoteWorkspaceV2ServiceTests|FullyQualifiedName~NoteWorkspacePageTests|FullyQualifiedName~NoteWriteServiceNormalizationTests|FullyQualifiedName~DailyNoteServiceTests|FullyQualifiedName~PdfIntegrationTests|FullyQualifiedName~SyncClientProtocolTests|FullyQualifiedName~LocalSyncOrchestratorTests|FullyQualifiedName~SignatureServiceTests|FullyQualifiedName~NoteHandoff|FullyQualifiedName~EncounterIntake|FullyQualifiedName~IntakeOutcome' \
+    -- xUnit.ParallelizeTestCollections=false
+  dotnet test "$tests" --no-build -c Release --filter 'Category=CoreCi' --verbosity normal \
+    -- xUnit.ParallelizeTestCollections=false
+  for owner in Core Application Infrastructure Api UI Infrastructure.Migrations.Sqlite Infrastructure.Migrations.SqlServer Infrastructure.Migrations.Postgres; do
+    dotnet format "src/PTDoc.$owner/PTDoc.$owner.csproj" --verify-no-changes --verbosity diagnostic
+  done
+  dotnet format "$tests" --verify-no-changes --verbosity diagnostic
+)
+```
+
+### Disposable database verification
+
+Run this block in Bash. Set `PTDOC_VERIFY_PROVIDERS=sqlite` for SQLite alone or `PTDOC_VERIFY_PROVIDERS=servers` for SQL Server and PostgreSQL. The default runs all three. SQLite uses a temporary file and the smoke test uses an in-memory database. Only the server providers need a running local Docker engine. Each server runs in its own disposable container on a dynamically assigned loopback port. The provider suite's ROM regression seeds an observation at the handoff migration, upgrades, writes new dimensions, downgrades to handoffs and upgrades again. It checks the preserved legacy primary key, parent note, region, type, timestamp, side, units and value, and verifies all seven new fields are null after re-upgrade. **Downgrade removes newly introduced dimension values. Run this only on disposable databases. Never target production or a working database.** The existing provider suite also rehearses earlier schema rollbacks.
+
+```bash
+(
+  set -eu
+  cd "$(git rev-parse --show-toplevel)"
+  dotnet tool restore
+  export Jwt__SigningKey="$(openssl rand -hex 32)"
+  export IntakeInvite__SigningKey="$(openssl rand -hex 32)"
+  export PTDoc_DB_PATH="$(mktemp -d)/rom-cycle.db"
+  tests=tests/PTDoc.Tests/PTDoc.Tests.csproj
+  pw="Qa1_$(openssl rand -hex 18)"
+  case "${PTDOC_VERIFY_PROVIDERS:-all}" in
+    all) providers=(sqlite sqlserver postgres) ;;
+    sqlite) providers=(sqlite) ;;
+    servers) providers=(sqlserver postgres) ;;
+    *) echo 'Choose all, sqlite or servers.' >&2; exit 2 ;;
+  esac
+  sql_id=''
+  pg_id=''
+  trap 'if [ -n "$pg_id" ]; then docker rm -f "$pg_id" >/dev/null; fi; if [ -n "$sql_id" ]; then docker rm -f "$sql_id" >/dev/null; fi' EXIT
+  sqlcmd() { docker exec -e SQLCMDPASSWORD="$pw" "$sql_id" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"; }
+  for provider in "${providers[@]}"; do
+    export EF_PROVIDER="$provider" DB_PROVIDER="$provider"
+    unset CI_DB_MIGRATIONS_ALREADY_APPLIED
+    echo "Verifying $provider"
+    case "$provider" in
+      sqlite)
+        assembly=Sqlite
+        conn="Data Source=$PTDoc_DB_PATH"
+        ;;
+      sqlserver)
+        docker info --format '{{.ServerVersion}}'
+        assembly=SqlServer
+        sql_id=$(docker run --rm -d --platform linux/amd64 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$pw" \
+          -p 127.0.0.1::1433 mcr.microsoft.com/mssql/server:2022-latest)
+        for attempt in {1..90}; do
+          if sqlcmd 'SELECT 1' >/dev/null 2>&1; then break; fi
+          sleep 2
+        done
+        sqlcmd 'CREATE DATABASE rom_qa'
+        sqlcmd 'ALTER DATABASE rom_qa SET READ_COMMITTED_SNAPSHOT ON'
+        sql_port=$(docker port "$sql_id" 1433/tcp | cut -d: -f2)
+        conn="Server=127.0.0.1,$sql_port;Database=rom_qa;User Id=sa;Password=$pw;TrustServerCertificate=True"
+        ;;
+      postgres)
+        assembly=Postgres
+        pg_id=$(docker run --rm -d -e POSTGRES_USER=ptdoc_ci -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=rom_qa \
+          -p 127.0.0.1::5432 postgres:16-alpine)
+        for attempt in {1..60}; do
+          if docker exec "$pg_id" pg_isready -U ptdoc_ci -d rom_qa >/dev/null; then break; fi
+          sleep 1
+        done
+        pg_port=$(docker port "$pg_id" 5432/tcp | cut -d: -f2)
+        conn="Host=127.0.0.1;Port=$pg_port;Database=rom_qa;Username=ptdoc_ci;Password=$pw"
+        ;;
+    esac
+    export ConnectionStrings__DefaultConnection="$conn" Database__ConnectionString="$conn"
+    ef() { dotnet tool run dotnet-ef "$@" -p "src/PTDoc.Infrastructure.Migrations.$assembly" -s src/PTDoc.Api --context PTDoc.Infrastructure.Data.ApplicationDbContext --no-build --configuration Release; }
+    ef migrations has-pending-model-changes
+    ef database update
+    if [ "$provider" != sqlite ]; then export CI_DB_MIGRATIONS_ALREADY_APPLIED=true; fi
+    dotnet test "$tests" --no-build -c Release --filter 'Category=DatabaseProvider' --verbosity normal
+  done
+)
+```
+
+### Synthetic browser verification
+
+The branch harness uses Debug builds. Use the seeded development PT login for the committed fixture and enter its PIN locally. The harness copies the fixture into a second disposable SQLite database, boots its own hosts and retains the Playwright report. The test edits Knee and Cervical observations and inspects an already-signed seeded evaluation through read-only endpoints. It checks Tab after leaving Subjective, field labels, exact typed/JSON cell values, reload and viewport overflow at 390, 768 and 1440 pixels.
+
+```bash
+(
+  set -e
+  cd "$(git rev-parse --show-toplevel)"
+  dotnet build src/PTDoc.Api/PTDoc.Api.csproj -c Debug
+  dotnet build src/PTDoc.Web/PTDoc.Web.csproj -c Debug
+  export PTDOC_LIVE_SOURCE_DB="$(mktemp -d)/synthetic-seed.db"
+  git show HEAD:src/PTDoc.Api/PTDoc.db > "$PTDOC_LIVE_SOURCE_DB"
+  cd tests/PTDoc.Web.UiQa
+  npm ci
+  npm run install:browsers
+  printf 'Seeded local PT PIN (input hidden): ' >/dev/tty
+  IFS= read -rs PTDOC_UI_QA_PIN </dev/tty
+  printf '\n' >/dev/tty
+  export PTDOC_UI_QA_PIN
+  PTDOC_UI_QA_REQUIRE_FULL_FIXTURES=false npm run test:branch-live-unblock -- --grep 'Plan 21 ROM' --headed
+)
+```
+
+The confirmed browser run covers Chromium at three viewport widths. Native device publishing and screen reader acceptance remain unverified. #178 requires a separate replay of its MMT/joint-mobility changes and verification against the published foundation.

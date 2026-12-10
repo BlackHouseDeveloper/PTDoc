@@ -1423,18 +1423,7 @@ public static class NoteEndpoints
             TotalTreatmentMinutes = isDryNeedling ? 0 : n.TotalTreatmentMinutes,
             ClinicId = n.ClinicId,
             LastModifiedUtc = n.LastModifiedUtc,
-            ObjectiveMetrics = n.ObjectiveMetrics.Select(m => new ObjectiveMetricResponse
-            {
-                Id = m.Id,
-                NoteId = m.NoteId,
-                BodyPart = m.BodyPart,
-                MetricType = m.MetricType,
-                Value = m.Value,
-                Side = m.Side,
-                Unit = m.Unit,
-                IsWNL = m.IsWNL,
-                LastModifiedUtc = m.LastModifiedUtc
-            }).ToList()
+            ObjectiveMetrics = n.ObjectiveMetrics.Select(ObjectiveMetricResponse.FromMetric).ToList()
         };
     }
 

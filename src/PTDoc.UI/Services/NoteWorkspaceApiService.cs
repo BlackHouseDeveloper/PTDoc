@@ -232,6 +232,11 @@ public sealed class NoteWorkspaceApiService(
             Override = draft.Override
         };
 
+        // Capture editor identities before awaiting HTTP. They never enter the request.
+        var submittedIds = request.Payload.Objective.Metrics.Zip(draft.Payload.Objective.Metrics)
+            .Where(pair => pair.First.MetricType == MetricType.ROM)
+            .GroupBy(pair => RomEditorKey(pair.First))
+            .ToDictionary(group => group.Key, group => new Queue<Guid>(group.Select(pair => pair.Second.EditorRowId)));
         var response = await httpClient.PostAsJsonAsync("/api/v2/notes/workspace/", request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
@@ -272,6 +277,15 @@ public sealed class NoteWorkspaceApiService(
             };
         }
 
+        var savedPayload = _payloadMapper.MapToUiPayload(saved.Workspace.Payload);
+        foreach (var (metric, editor) in saved.Workspace.Payload.Objective.Metrics.Zip(savedPayload.Objective.Metrics))
+        {
+            if (metric.MetricType == MetricType.ROM &&
+                submittedIds.TryGetValue(RomEditorKey(metric), out var ids) &&
+                ids.TryDequeue(out var id))
+                editor.EditorRowId = id;
+        }
+
         return new NoteWorkspaceSaveResult
         {
             Success = true,
@@ -287,9 +301,13 @@ public sealed class NoteWorkspaceApiService(
             RuleType = saved.RuleType,
             IsOverridable = saved.IsOverridable,
             OverrideRequirements = saved.OverrideRequirements,
-            Payload = _payloadMapper.MapToUiPayload(saved.Workspace.Payload)
+            Payload = savedPayload
         };
     }
+
+    // Classified cells are unique. Legacy duplicates can differ only in recorded values or provenance.
+    private static (ObjectiveMetricKey Cell, string? LegacySnapshot) RomEditorKey(ObjectiveMetricInputV2 row) =>
+        (ObjectiveMetricDimensions.Key(row), row.MotionMode.HasValue ? null : JsonSerializer.Serialize(row, SerializerOptions));
 
     public async Task<NoteWorkspaceSubmitResult> SubmitAsync(
         Guid noteId,

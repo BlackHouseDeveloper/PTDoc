@@ -1,8 +1,11 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PTDoc.Application.Compliance;
 using PTDoc.Application.DTOs;
 using PTDoc.Application.Identity;
+using PTDoc.Application.Notes.Workspace;
 using PTDoc.Application.Services;
 using PTDoc.Application.Sync;
 using PTDoc.Core.Models;
@@ -62,7 +65,7 @@ public static class ObjectiveMetricEndpoints
             .Where(m => m.NoteId == noteId)
             .ToListAsync(cancellationToken);
 
-        return Results.Ok(metrics.Select(ToResponse));
+        return Results.Ok(metrics.Select(ObjectiveMetricResponse.FromMetric));
     }
 
     // POST /api/v1/notes/{noteId}/objective-metrics
@@ -108,6 +111,8 @@ public static class ObjectiveMetricEndpoints
             LastModifiedUtc = DateTime.UtcNow
         };
 
+        var jsonError = UpdateMeasurementJson(note, null, metric);
+        if (jsonError is not null) return jsonError;
         db.ObjectiveMetrics.Add(metric);
 
         // Update parent note sync/audit fields so metric changes propagate to clients
@@ -120,7 +125,7 @@ public static class ObjectiveMetricEndpoints
 
         return Results.Created(
             $"/api/v1/notes/{noteId}/objective-metrics/{metric.Id}",
-            ToResponse(metric));
+            ObjectiveMetricResponse.FromMetric(metric));
     }
 
     // PUT /api/v1/notes/{noteId}/objective-metrics/{metricId}
@@ -155,6 +160,7 @@ public static class ObjectiveMetricEndpoints
         if (metric is null)
             return Results.NotFound(new { error = $"Metric {metricId} not found on note {noteId}." });
 
+        var original = ObjectiveMetricResponse.FromMetric(metric);
         if (request.BodyPart is not null)
             metric.BodyPart = request.BodyPart.Value;
 
@@ -180,6 +186,8 @@ public static class ObjectiveMetricEndpoints
         if (request.IsWNL is not null)
             metric.IsWNL = request.IsWNL.Value;
 
+        var jsonError = UpdateMeasurementJson(note, original, metric);
+        if (jsonError is not null) return jsonError;
         metric.LastModifiedUtc = DateTime.UtcNow;
 
         // Update parent note sync/audit fields
@@ -190,7 +198,7 @@ public static class ObjectiveMetricEndpoints
         await db.SaveChangesAsync(cancellationToken);
         await syncEngine.EnqueueAsync("ClinicalNote", noteId, SyncOperation.Update, cancellationToken);
 
-        return Results.Ok(ToResponse(metric));
+        return Results.Ok(ObjectiveMetricResponse.FromMetric(metric));
     }
 
     // DELETE /api/v1/notes/{noteId}/objective-metrics/{metricId}
@@ -224,6 +232,8 @@ public static class ObjectiveMetricEndpoints
         if (metric is null)
             return Results.NotFound(new { error = $"Metric {metricId} not found on note {noteId}." });
 
+        var jsonError = UpdateMeasurementJson(note, ObjectiveMetricResponse.FromMetric(metric), null);
+        if (jsonError is not null) return jsonError;
         db.ObjectiveMetrics.Remove(metric);
 
         // Update parent note sync/audit fields
@@ -237,18 +247,59 @@ public static class ObjectiveMetricEndpoints
         return Results.NoContent();
     }
 
-    private static ObjectiveMetricResponse ToResponse(ObjectiveMetric m) => new()
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    // Update the same JSON row in the parent note transaction. Preserve unknown fields in
+    // the clinical document, and never guess between indistinguishable legacy rows.
+    private static IResult? UpdateMeasurementJson(ClinicalNote note, ObjectiveMetricResponse? original, ObjectiveMetric? updated)
     {
-        Id = m.Id,
-        NoteId = m.NoteId,
-        BodyPart = m.BodyPart,
-        MetricType = m.MetricType,
-        Value = m.Value,
-        Side = m.Side,
-        Unit = m.Unit,
-        IsWNL = m.IsWNL,
-        LastModifiedUtc = m.LastModifiedUtc
-    };
+        JsonObject? root;
+        try { root = JsonNode.Parse(note.ContentJson, new JsonNodeOptions { PropertyNameCaseInsensitive = true }) as JsonObject; }
+        catch (JsonException) { return null; } // Legacy relational-only note.
+        if (root?["objective"] is not JsonObject objective || objective["metrics"] is not JsonArray rows ||
+            (rows.Count == 0 && objective["measurementSchemaVersion"] is null)) return null;
+
+        JsonObject row;
+        if (original is null)
+        {
+            row = new JsonObject();
+            rows.Add(row);
+        }
+        else
+        {
+            var key = ObjectiveMetricDimensions.Key(original.BodyPart, original.MetricType, original.MovementId,
+                original.Name, original.Side, original.MotionMode, original.Unit);
+            if (updated is not null && (original.MotionMode.HasValue || original.MovementId is not null) &&
+                ObjectiveMetricDimensions.Key(updated) != key)
+                return Results.Conflict(new { error = "Change dimensioned observations in the note workspace." });
+
+            var matches = rows.OfType<JsonObject>().Where(node =>
+            {
+                var stored = node.Deserialize<ObjectiveMetricInputV2>(JsonOptions);
+                return stored is not null && ObjectiveMetricDimensions.Key(stored) == key &&
+                    stored.Value == original.Value && stored.IsWithinNormalLimits == original.IsWNL &&
+                    stored.PreviousValue == original.PreviousValue && stored.NormValue == original.NormValue &&
+                    stored.ReferenceDocumentPath == original.ReferenceDocumentPath && stored.ReferenceVersion == original.ReferenceVersion;
+            }).Take(2).ToArray();
+            if (matches.Length != 1)
+                return Results.Conflict(new { error = "This measurement cannot be identified uniquely. Reload the note workspace." });
+            row = matches[0];
+        }
+
+        if (updated is null)
+            rows.Remove(row);
+        else
+        {
+            row["bodyPart"] = (int)updated.BodyPart;
+            row["metricType"] = (int)updated.MetricType;
+            row["value"] = updated.Value;
+            row["side"] = updated.Side;
+            row["unit"] = updated.Unit;
+            row["isWithinNormalLimits"] = updated.IsWNL;
+        }
+        note.ContentJson = root.ToJsonString();
+        return null;
+    }
 
     private static async Task<IResult?> RejectIfFinalizedAsync(
         ClinicalNote note,

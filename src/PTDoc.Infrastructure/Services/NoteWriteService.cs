@@ -50,6 +50,7 @@ public sealed class NoteWriteService(
         {
             DailyQuestionnaireDefinition.ValidateJsonWrite(null, request.ContentJson);
             ProgressActivityTracking.ValidateJsonWrite(null, request.ContentJson);
+            ObjectiveMetricDimensions.EnsureValidJsonRevision(null, request.ContentJson);
             normalizedContentJson = NormalizeContentJson(
                 request.NoteType,
                 request.IsReEvaluation,
@@ -65,6 +66,7 @@ public sealed class NoteWriteService(
         {
             return new NoteOperationResponse { IsValid = false, Errors = [ex.Message] };
         }
+        ObjectiveMetricDimensions.EnsureValidJsonRevision(null, normalizedContentJson);
         var isDryNeedling = IsDryNeedlingContent(
             request.NoteType,
             request.IsReEvaluation,
@@ -144,6 +146,7 @@ public sealed class NoteWriteService(
         };
 
         db.ClinicalNotes.Add(note);
+        await ObjectiveMetricPersistence.ReplaceVersionedAsync(db, note, ct);
         db.AuditLogs.Add(AuditService.CreateAuditLog(AuditEvent.NoteCreated(note.Id, userId)));
 
         if (request.NoteType == NoteType.Evaluation)
@@ -209,6 +212,8 @@ public sealed class NoteWriteService(
 
         DailyQuestionnaireDefinition.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
         ProgressActivityTracking.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
+        if (request.ContentJson is not null)
+            ObjectiveMetricDimensions.EnsureValidJsonRevision(null, request.ContentJson);
         var effectiveDateOfService = request.DateOfService ?? note.DateOfService;
         var normalizedContentJson = NormalizeContentJson(
             note.NoteType,
@@ -219,6 +224,7 @@ public sealed class NoteWriteService(
         normalizedContentJson = await ProgressActivityWriteValidator.PrepareJsonAsync(db, note, note.PatientId, note.Id, normalizedContentJson, ct);
         DailyOutcomeWriteValidator.Validate(note.NoteType, note, normalizedContentJson);
         normalizedContentJson = await IntakeOutcomeProjection.PrepareJsonAsync(db, note, note.PatientId, note.Id, note.ClinicId, normalizedContentJson, ct);
+        ObjectiveMetricDimensions.EnsureValidJsonRevision(note.ContentJson, normalizedContentJson);
         var isDryNeedling = IsDryNeedlingContent(
             note.NoteType,
             note.IsReEvaluation,
@@ -300,6 +306,9 @@ public sealed class NoteWriteService(
         note.LastModifiedUtc = DateTime.UtcNow;
         note.ModifiedByUserId = userId;
         note.SyncState = SyncState.Pending;
+
+        if (request.ContentJson is not null)
+            await ObjectiveMetricPersistence.ReplaceVersionedAsync(db, note, ct);
 
         if (request.Override is not null)
         {
@@ -1198,18 +1207,7 @@ public sealed class NoteWriteService(
         TotalTreatmentMinutes = note.TotalTreatmentMinutes,
         ClinicId = note.ClinicId,
         LastModifiedUtc = note.LastModifiedUtc,
-        ObjectiveMetrics = note.ObjectiveMetrics.Select(metric => new ObjectiveMetricResponse
-        {
-            Id = metric.Id,
-            NoteId = metric.NoteId,
-            BodyPart = metric.BodyPart,
-            MetricType = metric.MetricType,
-            Value = metric.Value,
-            Side = metric.Side,
-            Unit = metric.Unit,
-            IsWNL = metric.IsWNL,
-            LastModifiedUtc = metric.LastModifiedUtc
-        }).ToList()
+        ObjectiveMetrics = note.ObjectiveMetrics.Select(ObjectiveMetricResponse.FromMetric).ToList()
     };
 
     private sealed class LegacyWorkspaceContent

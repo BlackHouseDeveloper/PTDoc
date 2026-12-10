@@ -1,4 +1,5 @@
 using System;
+using PTDoc.Application.Notes.Workspace;
 using PTDoc.Core.Models;
 
 namespace PTDoc.Application.Pdf;
@@ -30,6 +31,7 @@ public class PdfExportResult
 /// </summary>
 public class NoteExportDto
 {
+    public IReadOnlyList<ObjectiveMetricInputV2> StoredRomMetrics { get; set; } = [];
     public Guid NoteId { get; set; }
     public bool IsAddendum { get; set; }
     public Guid? ParentNoteId { get; set; }
