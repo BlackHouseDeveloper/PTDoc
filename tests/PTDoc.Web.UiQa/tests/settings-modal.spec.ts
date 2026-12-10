@@ -26,7 +26,7 @@ test('Documentation tabs prevent navigation-key scrolling and preserve native Ta
     element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })))).toBe(true);
 });
 
-for (const backdrop of ['scheduling-dialog-backdrop', 'kiosk-admin__dialog-backdrop']) {
+for (const backdrop of ['scheduling-dialog-backdrop', 'kiosk-admin__dialog-backdrop', 'modal-overlay handoff-overlay']) {
   test(`${backdrop}: focus, Tab containment, background isolation and Escape restoration`, async ({ page }) => {
     // Exercise the real helper without a running application or authenticated fixtures.
     await page.setContent(`
@@ -42,7 +42,7 @@ for (const backdrop of ['scheduling-dialog-backdrop', 'kiosk-admin__dialog-backd
       </section></main>`);
     await page.addScriptTag({ type: 'module', content: `${modalSource}
       document.getElementById('opener').addEventListener('click', () => {
-        const overlay = document.querySelector('.${backdrop}');
+        const overlay = document.getElementById('confirmation').parentElement;
         overlay.hidden = false;
         registerEscapeHandler('confirmation', {
           invokeMethodAsync: async method => {
@@ -57,6 +57,7 @@ for (const backdrop of ['scheduling-dialog-backdrop', 'kiosk-admin__dialog-backd
     await page.locator('#opener').click();
     await expect(page.locator('#cancel')).toBeFocused();
     await expect(page.locator('nav')).toHaveAttribute('inert', '');
+    await expect(page.locator('nav')).toHaveAttribute('aria-hidden', 'true');
     await expect(page.locator('#opener')).toHaveAttribute('inert', '');
     await page.keyboard.press('Shift+Tab');
     await expect(page.locator('#confirm')).toBeFocused();
@@ -65,6 +66,7 @@ for (const backdrop of ['scheduling-dialog-backdrop', 'kiosk-admin__dialog-backd
     await page.keyboard.press('Escape');
     await expect(page.locator('#opener')).toBeFocused();
     await expect(page.locator('nav')).not.toHaveAttribute('inert', '');
+    await expect(page.locator('nav')).not.toHaveAttribute('aria-hidden', 'true');
     await expect(page.locator('#opener')).not.toHaveAttribute('aria-hidden', 'true');
     await expect(page.locator('#already-inert')).toHaveAttribute('inert', '');
     await expect(page.locator('#already-inert')).toHaveAttribute('aria-hidden', 'true');

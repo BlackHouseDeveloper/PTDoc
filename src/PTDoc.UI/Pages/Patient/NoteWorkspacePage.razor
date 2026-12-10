@@ -358,6 +358,16 @@ else
         </AuthorizeView>
 
         <PatientContextHeader PatientName="@DisplayPatientName" PatientDob="@_note.PatientDob" />
+        @if (_note.NoteId is { } handoffNoteId)
+        {
+            <AuthorizeView Policy="@AuthorizationPolicies.NoteWrite">
+                <Authorized>
+                    <NoteHandoffDialog @key="handoffNoteId" NoteId="@handoffNoteId"
+                                       BeforeOpen="@(() => PrepareHandoffAsync(handoffNoteId))"
+                                       CanConfirm="@(version => CanReviewHandoff(handoffNoteId) && version == _lastModifiedUtc)" />
+                </Authorized>
+            </AuthorizeView>
+        }
 
         @if (IsDryNeedlingNote)
         {
@@ -2133,6 +2143,17 @@ else
             }
         }
     }
+
+    private bool IsHandoffRouteCurrent(Guid noteId) =>
+        !_disposed && !_isInitialLoading && !_isSubmittingNote && !_discardingFailedSave &&
+        Guid.TryParse(PatientId, out var patientId) && patientId == _patientGuid &&
+        ResolveRouteNoteId(NoteId) == noteId && _note.NoteId == noteId;
+
+    private bool CanReviewHandoff(Guid noteId) => IsHandoffRouteCurrent(noteId) && !_hasSaveConflict &&
+        !DraftAutosaveService.IsDirty && !DraftAutosaveService.IsSaving && _persistGate.CurrentCount != 0;
+
+    private async Task<bool> PrepareHandoffAsync(Guid noteId) =>
+        IsHandoffRouteCurrent(noteId) && await EnsureDraftPersistedAsync() && CanReviewHandoff(noteId);
 
     private async Task<bool> EnsureDraftPersistedAsync(bool forceIfClean = false)
     {

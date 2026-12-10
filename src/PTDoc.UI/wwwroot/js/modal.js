@@ -211,8 +211,8 @@ export class ModalHelper {
 
     hideBackgroundSiblings(modalId, modalElement) {
         const overlayElement = modalElement.closest('.modal-overlay, .detail-backdrop, .notifications-modal-overlay, .appointment-detail-modal-overlay, .appointment-detail-modal__overlay, .appointment-payment-modal__overlay, .signature-consent-overlay, .intervention-dialog-backdrop, .scheduling-dialog-backdrop, .kiosk-admin__dialog-backdrop') ?? modalElement;
-        // Settings dialogs are nested in the page shell: also disable its outer navigation.
-        const hideAncestors = overlayElement.matches('.scheduling-dialog-backdrop, .kiosk-admin__dialog-backdrop');
+        // These nested dialogs also isolate navigation outside their page.
+        const hideAncestors = overlayElement.matches('.scheduling-dialog-backdrop, .kiosk-admin__dialog-backdrop, .handoff-overlay');
         const hiddenSiblings = [];
         let branch = overlayElement;
         do {
