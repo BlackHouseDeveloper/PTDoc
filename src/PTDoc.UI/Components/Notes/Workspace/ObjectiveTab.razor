@@ -59,14 +59,14 @@
                     <div class="objective-tab__editor-list">
                         @foreach (var metric in MmtMetrics)
                         {
-                            <div class="objective-tab__editor-row" data-testid="objective-mmt-row">
+                            <div class="objective-tab__editor-row" data-testid="objective-mmt-row" @key="metric.EditorRowId">
                                 <div class="objective-tab__editor-grid">
                                     <label>
                                         <span>Body part</span>
                                         <select class="objective-tab__select"
                                                 value="@(metric.BodyPart ?? string.Empty)"
                                                 disabled="@IsReadOnly"
-                                                @onchange="e => UpdateMetric(metric, row => row.BodyPart = e.Value?.ToString())">
+                                                @onchange="e => UpdateRow(_vm.Metrics, metric, row => row.BodyPart = e.Value?.ToString())">
                                             <option value="">Use primary body part</option>
                                             @foreach (var option in _bodyPartOptions)
                                             {
@@ -79,14 +79,14 @@
                                         <input class="objective-tab__text-input"
                                                value="@metric.Name"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateMetric(metric, row => row.Name = e.Value?.ToString() ?? string.Empty)" />
+                                               @oninput="e => UpdateRow(_vm.Metrics, metric, row => row.Name = e.Value?.ToString() ?? string.Empty)" />
                                     </label>
                                     <label>
                                         <span>Value</span>
                                         <select class="objective-tab__select"
                                                 value="@metric.Value"
                                                 disabled="@IsReadOnly"
-                                                @onchange="e => UpdateMetric(metric, row => row.Value = e.Value?.ToString() ?? string.Empty)">
+                                                @onchange="e => UpdateRow(_vm.Metrics, metric, row => row.Value = e.Value?.ToString() ?? string.Empty)">
                                             <option value="">Select grade ↓</option>
                                             @foreach (var grade in StrengthGradeOptions)
                                             {
@@ -99,18 +99,18 @@
                                         <input class="objective-tab__text-input"
                                                value="@metric.NormValue"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateMetric(metric, row => row.NormValue = e.Value?.ToString())" />
+                                               @oninput="e => UpdateRow(_vm.Metrics, metric, row => row.NormValue = e.Value?.ToString())" />
                                     </label>
                                     <label>
                                         <span>Previous value</span>
                                         <input class="objective-tab__text-input"
                                                value="@metric.PreviousValue"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateMetric(metric, row => row.PreviousValue = e.Value?.ToString())" />
+                                               @oninput="e => UpdateRow(_vm.Metrics, metric, row => row.PreviousValue = e.Value?.ToString())" />
                                     </label>
                                     @if (!IsReadOnly)
                                     {
-                                        <button type="button" class="objective-tab__remove-btn" @onclick="() => RemoveMetric(metric)">Remove</button>
+                                        <button type="button" class="objective-tab__remove-btn" @onclick="() => RemoveRow(_vm.Metrics, metric)">Remove</button>
                                     }
                                 </div>
                             </div>
@@ -161,12 +161,12 @@
                     <div class="objective-tab__editor-list">
                         @foreach (var test in _vm.SpecialTests.OrderBy(test => test.Name, StringComparer.OrdinalIgnoreCase))
                         {
-                            <div class="objective-tab__editor-row" data-testid="objective-special-test-row">
+                            <div class="objective-tab__editor-row" data-testid="objective-special-test-row" @key="test.EditorRowId">
                                 <div class="objective-tab__editor-header">
                                     <strong>@test.Name</strong>
                                     @if (!IsReadOnly)
                                     {
-                                        <button type="button" class="objective-tab__remove-btn" @onclick="() => RemoveSpecialTest(test)">Remove</button>
+                                        <button type="button" class="objective-tab__remove-btn" @onclick="() => RemoveRow(_vm.SpecialTests, test)">Remove</button>
                                     }
                                 </div>
                                 <div class="objective-tab__editor-grid">
@@ -175,7 +175,7 @@
                                         <select class="objective-tab__select"
                                                 value="@test.Side"
                                                 disabled="@IsReadOnly"
-                                                @onchange="e => UpdateSpecialTest(test, item => item.Side = e.Value?.ToString())">
+                                                @onchange="e => UpdateRow(_vm.SpecialTests, test, item => item.Side = e.Value?.ToString())">
                                             <option value="">Not specified</option>
                                             <option value="Left">Left</option>
                                             <option value="Right">Right</option>
@@ -187,7 +187,7 @@
                                         <select class="objective-tab__select"
                                                 value="@test.Result"
                                                 disabled="@IsReadOnly"
-                                                @onchange="e => UpdateSpecialTest(test, item => item.Result = e.Value?.ToString() ?? string.Empty)">
+                                                @onchange="e => UpdateRow(_vm.SpecialTests, test, item => item.Result = e.Value?.ToString() ?? string.Empty)">
                                             <option value="Positive">Positive</option>
                                             <option value="Negative">Negative</option>
                                             <option value="WNL">WNL</option>
@@ -199,7 +199,7 @@
                                         <input class="objective-tab__text-input"
                                                value="@test.Notes"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateSpecialTest(test, item => item.Notes = e.Value?.ToString())" />
+                                               @oninput="e => UpdateRow(_vm.SpecialTests, test, item => item.Notes = e.Value?.ToString())" />
                                     </label>
                                 </div>
                             </div>
@@ -374,12 +374,12 @@
                     <div class="objective-tab__editor-list">
                         @foreach (var row in _vm.ExerciseRows)
                         {
-                            <div class="objective-tab__editor-row" data-testid="objective-exercise-row">
+                            <div class="objective-tab__editor-row" data-testid="objective-exercise-row" @key="row.EditorRowId">
                                 <div class="objective-tab__editor-header">
                                     <strong>@(string.IsNullOrWhiteSpace(row.SuggestedExercise) ? "Exercise Row" : row.SuggestedExercise)</strong>
                                     @if (!IsReadOnly)
                                     {
-                                        <button type="button" class="objective-tab__remove-btn" @onclick="() => RemoveExerciseRow(row)">Remove</button>
+                                        <button type="button" class="objective-tab__remove-btn" @onclick="() => RemoveRow(_vm.ExerciseRows, row)">Remove</button>
                                     }
                                 </div>
                                 <div class="objective-tab__editor-grid">
@@ -388,28 +388,28 @@
                                         <input class="objective-tab__text-input"
                                                value="@row.SuggestedExercise"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateExerciseRow(row, item => item.SuggestedExercise = e.Value?.ToString() ?? string.Empty)" />
+                                               @oninput="e => UpdateRow(_vm.ExerciseRows, row, item => item.SuggestedExercise = e.Value?.ToString() ?? string.Empty)" />
                                     </label>
                                     <label>
                                         <span>Performed</span>
                                         <input class="objective-tab__text-input"
                                                value="@row.ActualExercisePerformed"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateExerciseRow(row, item => item.ActualExercisePerformed = e.Value?.ToString() ?? string.Empty)" />
+                                               @oninput="e => UpdateRow(_vm.ExerciseRows, row, item => item.ActualExercisePerformed = e.Value?.ToString() ?? string.Empty)" />
                                     </label>
                                     <label>
                                         <span>Sets / reps / duration</span>
                                         <input class="objective-tab__text-input"
                                                value="@row.SetsRepsDuration"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateExerciseRow(row, item => item.SetsRepsDuration = e.Value?.ToString())" />
+                                               @oninput="e => UpdateRow(_vm.ExerciseRows, row, item => item.SetsRepsDuration = e.Value?.ToString())" />
                                     </label>
                                     <label>
                                         <span>Resistance / weight</span>
                                         <input class="objective-tab__text-input"
                                                value="@row.ResistanceOrWeight"
                                                disabled="@IsReadOnly"
-                                               @oninput="e => UpdateExerciseRow(row, item => item.ResistanceOrWeight = e.Value?.ToString())" />
+                                               @oninput="e => UpdateRow(_vm.ExerciseRows, row, item => item.ResistanceOrWeight = e.Value?.ToString())" />
                                     </label>
                                     <label>
                                         <span>CPT</span>
@@ -441,7 +441,7 @@
                                         <select class="objective-tab__select"
                                                 value="@row.AssistanceLevel"
                                                 disabled="@IsReadOnly"
-                                                @onchange="e => UpdateExerciseRow(row, item => item.AssistanceLevel = e.Value?.ToString())">
+                                                @onchange="e => UpdateRow(_vm.ExerciseRows, row, item => item.AssistanceLevel = e.Value?.ToString())">
                                             <option value="">None documented</option>
                                             @foreach (var option in AssistanceLevelOptions)
                                             {
@@ -454,7 +454,7 @@
                                         <select class="objective-tab__select"
                                                 value="@row.Cueing"
                                                 disabled="@IsReadOnly"
-                                                @onchange="e => UpdateExerciseRow(row, item => item.Cueing = e.Value?.ToString())">
+                                                @onchange="e => UpdateRow(_vm.ExerciseRows, row, item => item.Cueing = e.Value?.ToString())">
                                             <option value="">None documented</option>
                                             @foreach (var option in CueingOptions)
                                             {
@@ -466,7 +466,7 @@
                                         <input type="checkbox"
                                                checked="@row.IncludeInHomeExerciseProgram"
                                                disabled="@IsReadOnly"
-                                               @onchange="e => UpdateExerciseRow(row, item => item.IncludeInHomeExerciseProgram = (bool)e.Value!)" />
+                                               @onchange="e => UpdateRow(_vm.ExerciseRows, row, item => item.IncludeInHomeExerciseProgram = (bool)e.Value!)" />
                                         Link to HEP
                                     </label>
                                 </div>
@@ -704,15 +704,18 @@
         return VmChanged.InvokeAsync(_vm);
     }
 
-    private Task RemoveMetric(ObjectiveMetricRowEntry metric)
+    private Task RemoveRow<T>(List<T> rows, T rendered) where T : ObjectiveEditorRow
     {
-        _vm.Metrics.Remove(metric);
+        if (IsReadOnly || rows.RemoveAll(row => row.EditorRowId == rendered.EditorRowId) == 0)
+            return Task.CompletedTask;
         return VmChanged.InvokeAsync(_vm);
     }
 
-    private Task UpdateMetric(ObjectiveMetricRowEntry metric, Action<ObjectiveMetricRowEntry> update)
+    private Task UpdateRow<T>(List<T> rows, T rendered, Action<T> update) where T : ObjectiveEditorRow
     {
-        update(metric);
+        var current = rows.Find(row => row.EditorRowId == rendered.EditorRowId);
+        if (IsReadOnly || current is null) return Task.CompletedTask;
+        update(current);
         return VmChanged.InvokeAsync(_vm);
     }
 
@@ -741,18 +744,6 @@
             _vm.SpecialTests.Remove(existing);
         }
 
-        return VmChanged.InvokeAsync(_vm);
-    }
-
-    private Task RemoveSpecialTest(SpecialTestEntry entry)
-    {
-        _vm.SpecialTests.Remove(entry);
-        return VmChanged.InvokeAsync(_vm);
-    }
-
-    private Task UpdateSpecialTest(SpecialTestEntry entry, Action<SpecialTestEntry> update)
-    {
-        update(entry);
         return VmChanged.InvokeAsync(_vm);
     }
 
@@ -859,33 +850,17 @@
         return VmChanged.InvokeAsync(_vm);
     }
 
-    private Task RemoveExerciseRow(ExerciseRowEntry row)
-    {
-        _vm.ExerciseRows.Remove(row);
-        return VmChanged.InvokeAsync(_vm);
-    }
-
-    private Task UpdateExerciseRow(ExerciseRowEntry row, Action<ExerciseRowEntry> update)
-    {
-        update(row);
-        return VmChanged.InvokeAsync(_vm);
-    }
-
     private Task UpdateExerciseCpt(ExerciseRowEntry row, string? code)
-    {
-        var option = InterventionCptOptions.FirstOrDefault(item => CodesMatch(item.Code, code));
-        row.CptCode = option?.Code;
-        row.CptDescription = option?.Label;
-        return VmChanged.InvokeAsync(_vm);
-    }
+        => UpdateRow(_vm.ExerciseRows, row, current =>
+        {
+            var option = InterventionCptOptions.FirstOrDefault(item => CodesMatch(item.Code, code));
+            current.CptCode = option?.Code;
+            current.CptDescription = option?.Label;
+        });
 
     private Task UpdateExerciseMinutes(ExerciseRowEntry row, object? value)
-    {
-        row.TimeMinutes = int.TryParse(value?.ToString(), out var minutes)
-            ? Math.Max(0, minutes)
-            : null;
-        return VmChanged.InvokeAsync(_vm);
-    }
+        => UpdateRow(_vm.ExerciseRows, row, current =>
+            current.TimeMinutes = int.TryParse(value?.ToString(), out var minutes) ? Math.Max(0, minutes) : null);
 
     private Task SetAndNotify(Action<ObjectiveVm> update)
     {

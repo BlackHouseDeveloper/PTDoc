@@ -188,6 +188,10 @@ public static class ObjectiveMetricEndpoints
 
         var jsonError = UpdateMeasurementJson(note, original, metric);
         if (jsonError is not null) return jsonError;
+        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)]);
+        if (errors.Count > 0)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
+
         metric.LastModifiedUtc = DateTime.UtcNow;
 
         // Update parent note sync/audit fields
@@ -273,17 +277,37 @@ public static class ObjectiveMetricEndpoints
                 ObjectiveMetricDimensions.Key(updated) != key)
                 return Results.Conflict(new { error = "Change dimensioned observations in the note workspace." });
 
-            var matches = rows.OfType<JsonObject>().Where(node =>
-            {
-                var stored = node.Deserialize<ObjectiveMetricInputV2>(JsonOptions);
-                return stored is not null && ObjectiveMetricDimensions.Key(stored) == key &&
-                    stored.Value == original.Value && stored.IsWithinNormalLimits == original.IsWNL &&
-                    stored.PreviousValue == original.PreviousValue && stored.NormValue == original.NormValue &&
-                    stored.ReferenceDocumentPath == original.ReferenceDocumentPath && stored.ReferenceVersion == original.ReferenceVersion;
-            }).Take(2).ToArray();
+            // Pre-dimension workspace writes stored only region, type, value and WNL.
+            // All seven added columns are null on those relational rows after migration.
+            var legacy = objective["measurementSchemaVersion"] is null && original.Name is null &&
+                original.MovementId is null && original.MotionMode is null && original.PreviousValue is null &&
+                original.NormValue is null && original.ReferenceDocumentPath is null && original.ReferenceVersion is null;
+            var matches = rows.OfType<JsonObject>()
+                .Select(node => (Node: node, Metric: node.Deserialize<ObjectiveMetricInputV2>(JsonOptions)))
+                .Where(pair =>
+                {
+                    var stored = pair.Metric;
+                    if (stored is null || stored.Value != original.Value || stored.IsWithinNormalLimits != original.IsWNL)
+                        return false;
+                    if (legacy)
+                        return stored.BodyPart == original.BodyPart && stored.MetricType == original.MetricType &&
+                            stored.MovementId is null && stored.MotionMode is null && stored.Side == original.Side && stored.Unit == original.Unit;
+                    return ObjectiveMetricDimensions.Key(stored) == key &&
+                        stored.PreviousValue == original.PreviousValue && stored.NormValue == original.NormValue &&
+                        stored.ReferenceDocumentPath == original.ReferenceDocumentPath && stored.ReferenceVersion == original.ReferenceVersion;
+                }).Take(2).ToArray();
             if (matches.Length != 1)
                 return Results.Conflict(new { error = "This measurement cannot be identified uniquely. Reload the note workspace." });
-            row = matches[0];
+            row = matches[0].Node;
+            if (legacy && updated is not null)
+            {
+                var recorded = matches[0].Metric!;
+                updated.Name = recorded.Name;
+                updated.PreviousValue = recorded.PreviousValue;
+                updated.NormValue = recorded.NormValue;
+                updated.ReferenceDocumentPath = recorded.ReferenceDocumentPath;
+                updated.ReferenceVersion = recorded.ReferenceVersion;
+            }
         }
 
         if (updated is null)

@@ -1,6 +1,6 @@
 # Plan PR 21: Represent ROM by movement, side and active/passive measurement
 
-**Local verification passed on the replay against main. The Release build, focused regressions, 3,050 CoreCi tests, owning-project formatting, all three database providers and all three browser cases passed.**
+**The December 10 review fixes passed local verification. The earlier 15 passing CI checks belong to `60007dc8`.**
 
 - Requirements: R053, R054, R055, R057
 - Original plan status: Ready for Development
@@ -9,6 +9,21 @@
 - Expected GitHub number: #175; actual: [#177](https://github.com/BlackHouseDeveloper/PTDoc/pull/177)
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
 - Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
+
+## December 10 review of published head 60007dc8
+
+The GitHub review on this head contains six new findings and repeats the nine previously resolved findings. The API returned 15 threads, 24 inline comments including replies, 11 review submissions and no conversation comments. Nine submissions accompanied replies and had empty review bodies. Both overview bodies and their expanded sections were inspected. No accessible review body contained additional suppressed or “Previously missed” findings, and no inline comments were marked minimized. The latest overview identifies three generated migration designers excluded from automated review. [Latest review](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#pullrequestreview-6279489847)
+
+| Thread | Classification at 60007dc8 | Verified fix and regression |
+| --- | --- | --- |
+| [Workspace omitted list](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4872058315) | Valid | Typed HTTP binding defaulted an omitted list to empty before save validation. The save contract now distinguishes omission from an explicit array. An HTTP test checks that omission preserves JSON and typed rows, and that an explicit empty list clears them. |
+| [Daily JSON conversion](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4872058418) | Valid | The JSON overload converted input before validation. It now checks workspace measurements before normalization and checks the public Daily list before mapping. Tests cover omitted lists and unreadable modes on first save and on update. |
+| [Direct PUT side casing](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4872058473) | Valid | The comparison key is case-insensitive, while paired measurements require canonical side labels. PUT now uses the shared validator. The HTTP regression checks both stored representations retain `Left` after a rejected `left` update. |
+| [Direct writes to legacy rows](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4872058512) | Valid | The pre-migration workspace writer omitted name, prior and reference fields from typed rows. For an unversioned note with all seven new columns null, CRUD matches on the recorded legacy fields, requires exactly one JSON candidate and restores recorded metadata on edit. Tests exercise unique and ambiguous PUT and DELETE. |
+| [Non-ROM history](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4872058578) | Valid | An old unnamed typed MMT row could not match a named current row. When an exact match is absent, the fallback requires one current cell and one unnamed latest historical cell with the retained dimensions. The regression covers ambiguity in either direction. ROM still requires its complete key. |
+| [Queued Objective callbacks](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4872058653) | Valid | Parent renders clone the model while older callbacks can still reference detached rows. MMT, special-test and exercise handlers now resolve current rows by editor ID. A bUnit test holds the earlier render, edits all three row types and sends a late edit after deletion. |
+
+The nine earlier findings are outdated on this head. The table below gives each original thread, its classification on the older published head and its repair. The two review summaries duplicate the linked threads.
 
 ## December 9 review against current main
 
@@ -123,6 +138,10 @@ AC1–AC5 are verified for the bounded existing-catalog implementation. Reviewer
 No merges, deployments, production-data changes, external messages or review-thread replies/resolutions are authorized. A planning-only PR may be reviewed as documentation; merging it does not complete the feature. Shared subject matter alone does not create a Git stack dependency.
 
 ## Current verification handoff
+
+For the six December 10 fixes, the developer confirmed that the Release build, focused regressions, CoreCi and owning-project formatting passed. The disposable SQLite, SQL Server and PostgreSQL checks passed, as did the three Chromium cases at 390, 768 and 1440 pixels.
+
+The detailed results in the following paragraphs describe the earlier run on `60007dc8`.
 
 The Release build and focused regressions passed, and all 3,050 CoreCi tests passed. The first formatting run found seven whitespace diagnostics in the Infrastructure history projection. After line-break fixes there and in three regression files, the developer confirmed all owning-project formatting checks passed. The C# syntax trees were equivalent before and after those edits.
 

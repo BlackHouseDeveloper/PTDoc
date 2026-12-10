@@ -2818,6 +2818,35 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         Assert.Equal("synthetic-signature", stored.SignatureHash);
     }
 
+    [Theory]
+    [InlineData(false, false, "4/5")]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, null)]
+    public async Task NonRomPreview_MatchesOneUnnamedLegacyRowOnly(bool secondHistory, bool secondCurrent, string? expected)
+    {
+        var patient = new Patient { FirstName = "Synthetic", LastName = "Strength", ClinicId = Guid.NewGuid() };
+        var prior = new ClinicalNote { PatientId = patient.Id, ClinicId = patient.ClinicId, DateOfService = DateTime.UnixEpoch };
+        prior.ObjectiveMetrics.Add(new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "4/5" });
+        if (secondHistory)
+            prior.ObjectiveMetrics.Add(new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "3/5" });
+        var rows = new List<ObjectiveMetricInputV2> { new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "5/5" } };
+        if (secondCurrent)
+            rows.Add(new() { Name = "Extension", BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "4/5" });
+        var draft = new ClinicalNote
+        {
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            DateOfService = prior.DateOfService.AddDays(1),
+            ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload { Objective = new() { Metrics = rows } })
+        };
+        _context.AddRange(patient, prior, draft);
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+        var loaded = await _service.LoadAsync(patient.Id, draft.Id);
+        Assert.Equal(rows.Count, loaded!.Payload.Objective.Metrics.Count);
+        Assert.All(loaded.Payload.Objective.Metrics, row => Assert.Equal(expected, row.PreviousValue));
+    }
+
     [Fact]
     public async Task RomDimensions_KeepSixCellsAndTheirOwnPriorValuesAcrossTypedJsonAndReload()
     {

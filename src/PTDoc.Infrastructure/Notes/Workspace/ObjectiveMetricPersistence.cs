@@ -41,7 +41,8 @@ public static class ObjectiveMetricPersistence
     internal static async Task<bool> FillComparisonsAsync(ApplicationDbContext db, ClinicalNote note,
         IEnumerable<ObjectiveMetricInputV2> rows, CancellationToken ct)
     {
-        var missing = rows.Where(row => string.IsNullOrWhiteSpace(row.PreviousValue) &&
+        var current = rows.ToList();
+        var missing = current.Where(row => string.IsNullOrWhiteSpace(row.PreviousValue) &&
             (row.MetricType != MetricType.ROM || CanCompareRom(row))).ToList();
         if (missing.Count == 0) return false;
 
@@ -62,15 +63,31 @@ public static class ObjectiveMetricPersistence
                 m.Value,
                 m.Note!.DateOfService
             }).ToListAsync(ct);
-        var byCell = history.GroupBy(m => ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType,
-            m.MovementId, m.Name, m.Side, m.MotionMode, m.Unit)).ToDictionary(group => group.Key);
+        var byCell = history.ToLookup(m => ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType,
+            m.MovementId, m.Name, m.Side, m.MotionMode, m.Unit));
+        // Older non-ROM rows lack a movement name. Match only when both ends
+        // identify one observation using the dimensions those rows retained.
+        var byLegacyCell = history.Where(m => m.MetricType != MetricType.ROM).ToLookup(m =>
+            ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType, null, null, m.Side, m.MotionMode, m.Unit));
+        var currentByLegacyCell = current.Where(m => m.MetricType != MetricType.ROM)
+            .ToLookup(m => ObjectiveMetricDimensions.Key(m) with { Movement = string.Empty });
         var changed = false;
         foreach (var row in missing)
         {
-            if (!byCell.TryGetValue(ObjectiveMetricDimensions.Key(row), out var matches)) continue;
+            var key = ObjectiveMetricDimensions.Key(row);
+            var matches = byCell[key];
+            var fallback = !byCell.Contains(key);
+            if (fallback)
+            {
+                var legacyKey = key with { Movement = string.Empty };
+                if (row.MetricType == MetricType.ROM || !byLegacyCell.Contains(legacyKey) || currentByLegacyCell[legacyKey].Count() != 1)
+                    continue;
+                matches = byLegacyCell[legacyKey];
+            }
             var latestDate = matches.Max(m => m.DateOfService);
             var latest = matches.Where(m => m.DateOfService == latestDate).Take(2).ToArray();
             if (latest.Length != 1) continue;
+            if (fallback && (!string.IsNullOrWhiteSpace(latest[0].Name) || !string.IsNullOrWhiteSpace(latest[0].MovementId))) continue;
             row.PreviousValue = latest[0].Value;
             changed = true;
         }

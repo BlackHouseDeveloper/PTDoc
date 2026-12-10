@@ -24,6 +24,46 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
         Services.AddSingleton<IIntakeReferenceDataCatalogService, IntakeReferenceDataCatalogService>();
     }
 
+    public sealed class PausedObjectiveTab : ObjectiveTab
+    {
+        public bool PauseRender { get; set; }
+        protected override bool ShouldRender() => !PauseRender;
+    }
+
+    [Fact]
+    public async Task ObjectiveTab_QueuedCallbacksEditCurrentRowsAndIgnoreRemovedRows()
+    {
+        Services.AddLogging();
+        Services.AddSingleton(Mock.Of<INoteWorkspaceService>());
+        var original = new ObjectiveVm
+        {
+            Metrics = [new() { Name = "MMT", MetricType = MetricType.MMT }],
+            SpecialTests = [new() { Name = "Special test" }],
+            ExerciseRows = [new() { SuggestedExercise = "Exercise A" }, new() { SuggestedExercise = "Exercise B" }]
+        };
+        ObjectiveVm? changed = null;
+        var cut = RenderComponent<PausedObjectiveTab>(p => p.Add(c => c.Vm, original)
+            .Add(c => c.AllowOutcomeAuthoring, false)
+            .Add(c => c.VmChanged, vm => { changed = vm; }));
+        cut.Instance.PauseRender = true;
+        // Accept the parent's next parameters but leave the previous render's DOM handlers installed.
+        await cut.InvokeAsync(() => ((IComponent)cut.Instance).SetParametersAsync(ParameterView.FromDictionary(
+            new Dictionary<string, object?> { [nameof(ObjectiveTab.Vm)] = original })));
+        cut.Find("[data-testid='objective-mmt-row'] input").Input("Edited MMT");
+        cut.Find("[data-testid='objective-special-test-row'] input").Input("Edited notes");
+        var exercises = cut.FindAll("[data-testid='objective-exercise-row']");
+        exercises[1].QuerySelector("input")!.Input("Edited exercise");
+        exercises[0].QuerySelector("button")!.Click();
+        exercises[0].QuerySelector("input")!.Input("Late event for removed exercise");
+        Assert.Equal("Edited MMT", Assert.Single(changed!.Metrics).Name);
+        Assert.Equal("Edited notes", Assert.Single(changed.SpecialTests).Notes);
+        Assert.Equal("Edited exercise", Assert.Single(changed.ExerciseRows).SuggestedExercise);
+        Assert.Equal(original.ExerciseRows[1].EditorRowId, changed.ExerciseRows[0].EditorRowId);
+        Assert.Equal("MMT", original.Metrics[0].Name);
+        Assert.Null(original.SpecialTests[0].Notes);
+        Assert.Equal(2, original.ExerciseRows.Count);
+    }
+
     [Theory]
     [InlineData(null, "Unable to rise from chair")]
     [InlineData("difficulty-v1", "Difficulty with: rise from chair")]

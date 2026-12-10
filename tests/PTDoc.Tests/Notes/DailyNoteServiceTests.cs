@@ -1346,4 +1346,34 @@ public class DailyNoteServiceTests : IDisposable
         Assert.Equal(original, (await _db.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
     }
 
+    [Theory]
+    [InlineData("""{"schemaVersion":2,"objective":{"measurementSchemaVersion":1}}""")]
+    [InlineData("""{"schemaVersion":2,"objective":{"measurementSchemaVersion":1,"metrics":[{"motionMode":"unknown"}]}}""")]
+    [InlineData("""{"measurementSchemaVersion":1}""")]
+    [InlineData("""{"measurementSchemaVersion":1,"objectiveMeasures":[{"motionMode":"unknown"}]}""")]
+    public async Task DailyJson_RejectsIncompleteMeasurementsBeforeFirstSaveAndUpdate(string json)
+    {
+        var patient = await CreatePatientAsync();
+        var valid = BuildRequest(patient.Id);
+        var invalid = new SaveDailyNoteJsonRequest
+        {
+            PatientId = patient.Id,
+            DateOfService = valid.DateOfService,
+            Content = JsonSerializer.Deserialize<JsonElement>(json)
+        };
+        Assert.False((await _service.SaveDraftAsync(invalid)).IsValid);
+        Assert.Empty(await _db.ClinicalNotes.ToListAsync());
+
+        valid.Content.MeasurementSchemaVersion = 1;
+        valid.Content.ObjectiveMeasures = [new() { MeasureType = (int)ObjectiveMeasureType.ROM, Specificity = "Flexion", BodyPart = "Knee", Side = "Left", MotionMode = RomMotionMode.Active, Value = "81" }];
+        Assert.True((await _service.SaveDraftAsync(valid)).IsValid);
+        var before = (await _db.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
+        var rowId = (await _db.ObjectiveMetrics.AsNoTracking().SingleAsync()).Id;
+        Assert.False((await _service.SaveDraftAsync(invalid)).IsValid);
+        Assert.Equal(before, (await _db.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        var after = await _db.ObjectiveMetrics.AsNoTracking().SingleAsync();
+        Assert.Equal(rowId, after.Id);
+        Assert.Equal("81", after.Value);
+    }
+
 }

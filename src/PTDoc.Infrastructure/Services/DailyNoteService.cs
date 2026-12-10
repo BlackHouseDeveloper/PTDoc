@@ -309,14 +309,38 @@ public class DailyNoteService : IDailyNoteService
     }
 
     public Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteJsonRequest request, CancellationToken ct = default)
-        => SaveDraftAsync(new SaveDailyNoteRequest
+    {
+        var content = request.Content;
+        if (content.ValueKind == JsonValueKind.Object)
+        {
+            var errors = ObjectiveMetricDimensions.ValidateJsonRevision(null, content.GetRawText());
+            if (errors.Count > 0)
+                return Task.FromResult(new DailyNoteSaveResponse { IsValid = false, Errors = errors.ToList() });
+
+            // The public Daily contract names the list objectiveMeasures instead of metrics.
+            var hasVersion = content.EnumerateObject().Any(p => p.Name.Equals("measurementSchemaVersion", StringComparison.OrdinalIgnoreCase)
+                && p.Value.ValueKind != JsonValueKind.Null);
+            var measures = content.EnumerateObject().LastOrDefault(p => p.Name.Equals("objectiveMeasures", StringComparison.OrdinalIgnoreCase)).Value;
+            if ((hasVersion && measures.ValueKind != JsonValueKind.Array) ||
+                (measures.ValueKind == JsonValueKind.Array && measures.EnumerateArray().Any(row => row.ValueKind != JsonValueKind.Object)))
+                return Task.FromResult(new DailyNoteSaveResponse { IsValid = false, Errors = ["Supply a valid objective measures list."] });
+        }
+
+        DailyNoteContentDto daily;
+        try { daily = DeserializeRequestDailyContent(content, request.DateOfService); }
+        catch (JsonException)
+        {
+            return Task.FromResult(new DailyNoteSaveResponse { IsValid = false, Errors = ["The Daily note content could not be read."] });
+        }
+        return SaveDraftAsync(new SaveDailyNoteRequest
         {
             PatientId = request.PatientId,
             AppointmentId = request.AppointmentId,
             DateOfService = request.DateOfService,
-            Content = DeserializeRequestDailyContent(request.Content, request.DateOfService),
+            Content = daily,
             Override = request.Override
         }, ct);
+    }
 
     public async Task<DailyNoteResponse?> GetByIdAsync(Guid noteId, CancellationToken ct = default)
     {
