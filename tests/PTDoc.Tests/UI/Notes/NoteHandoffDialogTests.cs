@@ -19,9 +19,9 @@ public sealed class NoteHandoffDialogTests : TestContext
         service.Setup(s => s.GetAsync(noteId, It.IsAny<CancellationToken>())).ReturnsAsync(new NoteHandoffResult<NoteHandoffContext>(
             NoteHandoffStatus.Succeeded, new(noteId, DateTime.UtcNow, 0, null, [new(recipient, "Synthetic PTA", Roles.PTA)])));
     }
-    private IRenderedComponent<NoteHandoffDialog> Open()
+    private IRenderedComponent<NoteHandoffDialog> Open(Func<Task<bool>>? beforeOpen = null)
     {
-        var cut = RenderComponent<NoteHandoffDialog>(p => p.Add(c => c.NoteId, noteId));
+        var cut = RenderComponent<NoteHandoffDialog>(p => p.Add(c => c.NoteId, noteId).Add(c => c.BeforeOpen, beforeOpen));
         cut.Find("button").Click(); cut.WaitForAssertion(() => Assert.Contains("Responsible clinician:", cut.Markup));
         cut.Find("select[id$='-recipient']").Change(recipient.ToString()); return cut;
     }
@@ -37,12 +37,15 @@ public sealed class NoteHandoffDialogTests : TestContext
                     : Task.FromResult(new NoteHandoffResult<NoteHandoffReceipt>(NoteHandoffStatus.Succeeded,
                         new(command.RequestId, 1, recipient, command.Kind)));
             });
-        var cut = Open(); cut.Find(".btn--primary").Click();
+        var prepareCalls = 0;
+        var cut = Open(() => Task.FromResult(++prepareCalls == 1));
+        cut.Find(".btn--primary").Click();
         cut.WaitForAssertion(() => Assert.Contains("Send result unknown", cut.Markup));
         Assert.All(cut.FindAll("select"), s => Assert.True(s.HasAttribute("disabled")));
         cut.FindAll("button").Single(b => b.TextContent == "Close").Click();
         cut.Find("button").Click(); cut.Find(".btn--primary").Click();
         cut.WaitForAssertion(() => Assert.Contains("Note sent.", cut.Markup));
+        Assert.Equal(1, prepareCalls);
         Assert.Equal(2, commands.Count); Assert.Equal(commands[0], commands[1]);
         service.Verify(s => s.GetAsync(noteId, It.IsAny<CancellationToken>()), Times.Once);
     }

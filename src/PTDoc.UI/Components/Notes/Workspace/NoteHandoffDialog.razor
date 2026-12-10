@@ -83,7 +83,7 @@
         _busy = true;
         try
         {
-            if (BeforeOpen is not null && !await BeforeOpen())
+            if (_pending is null && BeforeOpen is not null && !await BeforeOpen())
             { _message = "Save the note successfully before sending it."; return; }
             if (_disposed) return;
             _open = true;
