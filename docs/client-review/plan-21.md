@@ -10,6 +10,19 @@
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
 - Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
 
+## Review of published head ca5fffca
+
+The developer confirmed that the Release build, focused tests, CoreCi and owning-project formatting passed for the mixed-storage mutation fix.
+
+GitHub returned 21 threads, 40 inline comments including replies, 24 review submissions and zero conversation comments. Eleven diff locations were outdated. Two threads were open. All pages were retrieved and no comments were minimized. The five review summaries repeat the inline findings. The latest session's stored PUT/DELETE finding is part of the published mixed-storage mutation thread. The earlier sessions' repeated note-read projection and WNL findings are recorded below. No additional accessible suppressed or *Previously missed* finding appeared. [Review session](https://github.com/BlackHouseDeveloper/PTDoc/sessions/9744aedc-6218-4318-ab8d-1f946bfcee9d)
+
+| Finding | Classification | Evidence and disposition |
+| --- | --- | --- |
+| [Direct mutations of mixed-storage drafts](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4893962956) | Valid, fixed locally | POST appended only the new JSON row. PUT and DELETE required a JSON match even for a relational-only observation. Because workspace save replaces typed rows from the submitted list, the omitted observations could then be deleted. Direct mutations now reconcile unversioned rows using the persisted pre-edit values, preserve JSON-only fields, and reject ambiguous matches before saving. Endpoint regressions cover POST, PUT and DELETE followed by workspace save, two typed candidates for one JSON observation, and a versioned empty selection with a stale typed row. |
+| [Old signature with a null schema marker](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4889271441) | Valid false rejection, remedy ambiguous | The old digest authenticates JSON and six typed fields. It cannot establish whether metadata missing from the other seven fields was erased or was never populated. The fixed-digest cases in `VerifyHash_NullMarkerCannotAuthenticateErasedHistoricalMetadata` cover partial and complete erasure. This thread needs authenticated historical evidence or a product decision on displaying an unverifiable historical projection. |
+
+The remaining 19 findings are outdated. The previous review tables below link each thread and its regression. In particular, `ca5fffca` fixed the read-only PDF selection in the API and integration export paths. The current mutation finding concerns the snapshot those paths receive after a write. The earlier direct-edit fix covers legacy rows that already have one identifiable JSON counterpart.
+
 ## Review of published head 1fec73bb
 
 The developer confirmed that the Release build, focused tests, CoreCi, Compliance and owning-project formatting passed for the mixed-storage PDF fix and historical signature regression cases.

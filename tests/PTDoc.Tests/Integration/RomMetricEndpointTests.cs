@@ -185,6 +185,145 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
         }
     }
 
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("DELETE")]
+    public async Task LegacyMixedMetrics_DirectMutationPreservesOtherRowsThroughWorkspaceSave(string method)
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (patient, note, _) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { Metrics = [new() { Name = "Strength", MetricType = MetricType.MMT, Value = "4/5" }] }
+        });
+        var target = new ObjectiveMetric
+        {
+            NoteId = note.Id,
+            MetricType = MetricType.ROM,
+            BodyPart = BodyPart.Knee,
+            Value = "42",
+            Unit = "degrees"
+        };
+        var other = new ObjectiveMetric
+        {
+            NoteId = note.Id,
+            MetricType = MetricType.ROM,
+            BodyPart = BodyPart.Cervical,
+            Value = "55",
+            Unit = "degrees",
+            Name = "Rotation",
+            PreviousValue = "50",
+            ReferenceDocumentPath = "fixture.md",
+            ReferenceVersion = "v1"
+        };
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.AddRange(target, other);
+            await db.SaveChangesAsync();
+        }
+
+        var path = $"/api/v1/notes/{note.Id}/objective-metrics";
+        using var response = method switch
+        {
+            "POST" => await client.PostAsJsonAsync(path, new CreateObjectiveMetricRequest
+            {
+                MetricType = MetricType.ROM,
+                BodyPart = BodyPart.Hip,
+                Value = "60",
+                Unit = "degrees"
+            }),
+            "PUT" => await client.PutAsJsonAsync($"{path}/{target.Id}", new { Value = "44" }),
+            _ => await client.DeleteAsync($"{path}/{target.Id}")
+        };
+        response.EnsureSuccessStatusCode();
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var stored = await ReadStoredNoteAsync(note.Id);
+        var snapshot = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(stored.ContentJson, json)!;
+        var expected = method switch
+        {
+            "POST" => new[] { "4/5", "42", "55", "60" },
+            "PUT" => new[] { "4/5", "44", "55" },
+            _ => new[] { "4/5", "55" }
+        };
+        Assert.Equal(expected, snapshot.Objective.Metrics.Select(m => m.Value).Order(StringComparer.Ordinal));
+        Assert.Equal("Strength", Assert.Single(snapshot.Objective.Metrics, m => m.MetricType == MetricType.MMT).Name);
+
+        using var save = await client.PostAsJsonAsync("/api/v2/notes/workspace/", new NoteWorkspaceV2SaveRequest
+        {
+            PatientId = patient.Id,
+            NoteId = note.Id,
+            DateOfService = note.DateOfService,
+            NoteType = note.NoteType,
+            Payload = snapshot
+        });
+        save.EnsureSuccessStatusCode();
+        var saved = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(expected, saved.ObjectiveMetrics.Select(m => m.Value).Order(StringComparer.Ordinal));
+        var archived = Assert.Single(saved.ObjectiveMetrics, m => m.Value == "55");
+        Assert.Equal(("Rotation", "50", "fixture.md", "v1", "degrees"), (archived.Name, archived.PreviousValue,
+            archived.ReferenceDocumentPath, archived.ReferenceVersion, archived.Unit));
+        Assert.Null(archived.Side);
+        Assert.Null(archived.MotionMode);
+    }
+
+    [Fact]
+    public async Task LegacyMixedMetrics_PostConflictsWhenTwoTypedRowsClaimOneJsonObservation()
+    {
+        var (_, note, metric) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { Metrics = [new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "42" }] }
+        });
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.ObjectiveMetrics.Add(new ObjectiveMetric
+            {
+                NoteId = note.Id,
+                BodyPart = metric.BodyPart,
+                MetricType = metric.MetricType,
+                Value = metric.Value
+            });
+            await db.SaveChangesAsync();
+        }
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        using var response = await client.PostAsJsonAsync($"/api/v1/notes/{note.Id}/objective-metrics",
+            new CreateObjectiveMetricRequest { BodyPart = BodyPart.Hip, MetricType = MetricType.ROM, Value = "60" });
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var stored = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(note.ContentJson, stored.ContentJson);
+        Assert.Equal(2, stored.ObjectiveMetrics.Count);
+    }
+
+    [Fact]
+    public async Task VersionedObjective_DoesNotImportARelationalOnlyRowOnMutation()
+    {
+        var (_, note, metric) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { MeasurementSchemaVersion = 1, Metrics = [new() { MetricType = MetricType.ROM, Value = "42" }] }
+        });
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stored = await db.ClinicalNotes.SingleAsync(n => n.Id == note.Id);
+            var root = JsonNode.Parse(stored.ContentJson)!;
+            root["objective"]!["metrics"] = new JsonArray();
+            stored.ContentJson = root.ToJsonString();
+            await db.SaveChangesAsync();
+        }
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var path = $"/api/v1/notes/{note.Id}/objective-metrics";
+        using var rejected = await client.DeleteAsync($"{path}/{metric.Id}");
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        using var added = await client.PostAsJsonAsync(path,
+            new CreateObjectiveMetricRequest { MetricType = MetricType.ROM, BodyPart = BodyPart.Hip, Value = "60" });
+        added.EnsureSuccessStatusCode();
+        var after = await ReadStoredNoteAsync(note.Id);
+        var row = Assert.Single(JsonNode.Parse(after.ContentJson)!["objective"]!["metrics"]!.AsArray());
+        Assert.Equal("60", (string?)row!["value"]);
+        Assert.Contains(after.ObjectiveMetrics, m => m.Id == metric.Id && m.Value == "42");
+    }
+
     private async Task<ClinicalNote> ReadStoredNoteAsync(Guid noteId)
     {
         using var scope = factory.Services.CreateScope();
