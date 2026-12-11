@@ -104,7 +104,7 @@ public static class ObjectiveMetricPersistence
         var existing = await db.ObjectiveMetrics.Where(m => m.NoteId == note.Id).ToListAsync(ct);
         db.ObjectiveMetrics.RemoveRange(existing);
         note.ObjectiveMetrics.Clear();
-        foreach (var m in rows.Where(m => !string.IsNullOrWhiteSpace(m.Value) || m.MotionMode.HasValue || m.MovementId is not null))
+        foreach (var m in rows.Where(m => m.IsWithinNormalLimits || !string.IsNullOrWhiteSpace(m.Value) || m.MotionMode.HasValue || m.MovementId is not null))
             db.ObjectiveMetrics.Add(new ObjectiveMetric
             {
                 NoteId = note.Id,

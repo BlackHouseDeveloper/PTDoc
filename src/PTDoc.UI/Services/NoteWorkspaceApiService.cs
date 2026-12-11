@@ -219,6 +219,8 @@ public sealed class NoteWorkspaceApiService(
         CancellationToken cancellationToken = default)
     {
         var noteType = WorkspaceNoteTypeMapper.ToApiNoteType(draft.WorkspaceNoteType);
+        // Associate only rows emitted by the mapper with editor IDs. The IDs stay in this call.
+        var editorIds = new Dictionary<object, Guid>();
         var request = new NoteWorkspaceV2SaveRequest
         {
             NoteId = draft.IsExistingNote ? draft.NoteId : null,
@@ -228,15 +230,10 @@ public sealed class NoteWorkspaceApiService(
             DateOfService = draft.DateOfService,
             NoteType = noteType,
             IsReEvaluation = draft.IsReEvaluation,
-            Payload = _payloadMapper.MapToV2Payload(draft.Payload, noteType),
+            Payload = _payloadMapper.MapToV2Payload(draft.Payload, noteType, editorIds),
             Override = draft.Override
         };
 
-        // Capture editor identities before awaiting HTTP. They never enter the request.
-        var submittedIds = request.Payload.Objective.Metrics.Zip(draft.Payload.Objective.Metrics)
-            .Where(pair => pair.First.MetricType == MetricType.ROM)
-            .GroupBy(pair => RomEditorKey(pair.First))
-            .ToDictionary(group => group.Key, group => new Queue<Guid>(group.Select(pair => pair.Second.EditorRowId)));
         var response = await httpClient.PostAsJsonAsync("/api/v2/notes/workspace/", request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
@@ -278,13 +275,18 @@ public sealed class NoteWorkspaceApiService(
         }
 
         var savedPayload = _payloadMapper.MapToUiPayload(saved.Workspace.Payload);
-        foreach (var (metric, editor) in saved.Workspace.Payload.Objective.Metrics.Zip(savedPayload.Objective.Metrics))
-        {
-            if (metric.MetricType == MetricType.ROM &&
-                submittedIds.TryGetValue(RomEditorKey(metric), out var ids) &&
-                ids.TryDequeue(out var id))
-                editor.EditorRowId = id;
-        }
+        var sent = request.Payload.Objective;
+        var received = saved.Workspace.Payload.Objective;
+        RestoreEditorIds(sent.Metrics, received.Metrics, savedPayload.Objective.Metrics, editorIds, row =>
+            (ObjectiveMetricDimensions.Key(row), row.Value, row.IsWithinNormalLimits, row.NormValue, row.ReferenceDocumentPath, row.ReferenceVersion,
+                row.MetricType == MetricType.ROM && row.MotionMode is null ? row.PreviousValue : null));
+        RestoreEditorIds(sent.SpecialTests, received.SpecialTests, savedPayload.Objective.SpecialTests, editorIds,
+            row => (row.Name, row.Side, row.Result, row.Notes));
+        RestoreEditorIds(sent.ExerciseRows, received.ExerciseRows, savedPayload.Objective.ExerciseRows, editorIds, row =>
+            (row.SourceItemId?.ToUpperInvariant(), row.SourceItemId is null ? row.SuggestedExercise : null,
+                row.SourceItemId is null ? row.ActualExercisePerformed : null, row.Notes, row.SetsRepsDuration,
+                row.ResistanceOrWeight, row.CptCode, row.CptDescription, row.TimeMinutes, row.AssistanceLevel, row.Cueing,
+                row.IncludeInHomeExerciseProgram, row.IsCheckedSuggestedExercise));
 
         return new NoteWorkspaceSaveResult
         {
@@ -305,9 +307,37 @@ public sealed class NoteWorkspaceApiService(
         };
     }
 
-    // Classified cells are unique. Legacy duplicates can differ only in recorded values or provenance.
-    private static (ObjectiveMetricKey Cell, string? LegacySnapshot) RomEditorKey(ObjectiveMetricInputV2 row) =>
-        (ObjectiveMetricDimensions.Key(row), row.MotionMode.HasValue ? null : JsonSerializer.Serialize(row, SerializerOptions));
+    private static void RestoreEditorIds<TRow, TEditor, TKey>(List<TRow> sent, List<TRow> received, List<TEditor> editors,
+        Dictionary<object, Guid> ids, Func<TRow, TKey> clinicalKey)
+        where TRow : class where TEditor : ObjectiveEditorRow where TKey : notnull
+    {
+        var pending = received.Zip(editors).ToList();
+        // Match complete snapshots first, including reordered legacy duplicates. The server may also
+        // fill a prior value or refresh a catalog entry. Match those rows by clinical key in submission order.
+        Match(row => JsonSerializer.Serialize(row, SerializerOptions));
+        Match(clinicalKey);
+
+        void Match<TKeyPart>(Func<TRow, TKeyPart> key) where TKeyPart : notnull
+        {
+            if (pending.Count == 0) return;
+            var candidates = sent.Where(row => ids.ContainsKey(row)).GroupBy(key)
+                .ToDictionary(group => group.Key, group => new Queue<TRow>(group));
+            var remaining = new List<(TRow First, TEditor Second)>();
+            foreach (var (row, editor) in pending)
+            {
+                if (candidates.TryGetValue(key(row), out var queue) && queue.TryDequeue(out var original))
+                {
+                    editor.EditorRowId = ids[original];
+                    ids.Remove(original);
+                }
+                else
+                {
+                    remaining.Add((row, editor));
+                }
+            }
+            pending = remaining;
+        }
+    }
 
     public async Task<NoteWorkspaceSubmitResult> SubmitAsync(
         Guid noteId,

@@ -1346,6 +1346,59 @@ public class DailyNoteServiceTests : IDisposable
         Assert.Equal(original, (await _db.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
     }
 
+    [Fact]
+    public async Task DailyRoundTrip_PreservesWnlOnlyObservationWithoutInferringDimensions()
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        request.Content.MeasurementSchemaVersion = 1;
+        request.Content.ObjectiveMeasures =
+        [
+            new()
+            {
+                Specificity = "Rotation",
+                BodyPart = "Cervical",
+                MeasureType = (int)ObjectiveMeasureType.ROM,
+                IsWithinNormalLimits = true,
+                BaselineValue = "41",
+                Notes = "recorded reference",
+                ReferenceDocumentPath = "fixture.md",
+                ReferenceVersion = "v1"
+            },
+            new() { Specificity = "Empty placeholder", BodyPart = "Cervical", MeasureType = (int)ObjectiveMeasureType.ROM }
+        ];
+        Assert.True((await _service.SaveDraftAsync(request)).IsValid);
+        var note = await _db.ClinicalNotes.SingleAsync();
+        var daily = (await _service.GetByIdAsync(note.Id))!.Content;
+        var observed = Assert.Single(daily.ObjectiveMeasures);
+        Assert.True(observed.IsWithinNormalLimits);
+        Assert.Equal("Rotation", observed.Specificity);
+        Assert.True((await _service.SaveDraftAsync(new SaveDailyNoteJsonRequest
+        {
+            PatientId = patient.Id,
+            DateOfService = request.DateOfService,
+            Content = JsonSerializer.SerializeToElement(daily)
+        })).IsValid);
+        _db.ChangeTracker.Clear();
+        var typed = await _db.ObjectiveMetrics.SingleAsync(m => m.NoteId == note.Id);
+        var stored = await _db.ClinicalNotes.SingleAsync(n => n.Id == note.Id);
+        var row = Assert.Single(JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(stored.ContentJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Objective.Metrics);
+        Assert.True(typed.IsWNL && row.IsWithinNormalLimits);
+        Assert.Equal(string.Empty, typed.Value);
+        Assert.Equal(typed.Value, row.Value);
+        Assert.Equal("41", typed.PreviousValue);
+        Assert.Equal("recorded reference", typed.NormValue);
+        Assert.Equal("fixture.md", typed.ReferenceDocumentPath);
+        Assert.Equal("v1", typed.ReferenceVersion);
+        Assert.Equal((typed.PreviousValue, typed.NormValue, typed.ReferenceDocumentPath, typed.ReferenceVersion),
+            (row.PreviousValue, row.NormValue, row.ReferenceDocumentPath, row.ReferenceVersion));
+        Assert.Null(typed.MotionMode);
+        Assert.Null(row.MotionMode);
+        Assert.Null(typed.Side);
+        Assert.Null(row.Side);
+    }
+
     [Theory]
     [InlineData("""{"schemaVersion":2,"objective":{"measurementSchemaVersion":1}}""")]
     [InlineData("""{"schemaVersion":2,"objective":{"measurementSchemaVersion":1,"metrics":[{"motionMode":"unknown"}]}}""")]

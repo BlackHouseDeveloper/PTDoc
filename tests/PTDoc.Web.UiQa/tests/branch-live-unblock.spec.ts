@@ -891,6 +891,21 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 
+      // Wait for a quiet autosave to apply its response while the Objective input has focus.
+      await page.getByTestId('objective-mmt-section').getByRole('button', { name: '+ Add Row' }).click();
+      const measurement = page.getByTestId('objective-mmt-row').getByLabel('Measurement', { exact: true });
+      const savedMeasurement = async (name: string) => {
+        const { note } = await apiJson<Detail>(page, 'GET', notePath);
+        return JSON.parse(note.contentJson).objective.metrics.some((m: { name: string }) => m.name === name);
+      };
+      await measurement.fill('Synthetic strength check');
+      await expect.poll(() => savedMeasurement('Synthetic strength check')).toBe(true);
+      await expect(page.getByTestId('footer-state-label')).toContainText(/\bSaved$/i);
+      await expect(measurement).toBeFocused();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' revised');
+      await expect.poll(() => savedMeasurement('Synthetic strength check revised')).toBe(true);
+
       // Inspect an already-signed evaluation in the harness's disposable seeded database.
       const signedNotes = await apiJson<{ id: string; patientId: string }[]>(page, 'GET',
         '/api/v1/notes/?noteType=Evaluation&status=signed&take=100');

@@ -374,6 +374,9 @@ public sealed class NoteWorkspacePayloadMapper
     }
 
     public NoteWorkspaceV2Payload MapToV2Payload(NoteWorkspacePayload payload, NoteType noteType)
+        => MapToV2Payload(payload, noteType, editorIds: null);
+
+    internal NoteWorkspaceV2Payload MapToV2Payload(NoteWorkspacePayload payload, NoteType noteType, Dictionary<object, Guid>? editorIds)
     {
         var preservedPayload = ClonePayload(payload.StructuredPayload) ?? new NoteWorkspaceV2Payload();
         var dischargeSubjective = payload.DischargeSubjective ?? new DischargeSubjectiveVm();
@@ -467,6 +470,9 @@ public sealed class NoteWorkspacePayloadMapper
         preservedPayload.Objective.Metrics = MapObjectiveMetrics(
             payload.Objective.Metrics,
             primaryBodyPart);
+        if (editorIds is not null)
+            foreach (var (metric, editor) in preservedPayload.Objective.Metrics.Zip(payload.Objective.Metrics))
+                editorIds.Add(metric, editor.EditorRowId);
         preservedPayload.Objective.GaitObservation ??= new GaitObservationV2();
         preservedPayload.Objective.GaitObservation.IsNormal = payload.Objective.IsGaitUnremarkable;
         preservedPayload.Objective.GaitObservation.PrimaryPattern = payload.Objective.PrimaryGaitPattern ?? string.Empty;
@@ -481,7 +487,7 @@ public sealed class NoteWorkspacePayloadMapper
             .ToList();
         preservedPayload.Objective.SpecialTests = MergeSpecialTests(
             preservedPayload.Objective.SpecialTests,
-            payload.Objective.SpecialTests);
+            payload.Objective.SpecialTests, editorIds);
         preservedPayload.Objective.PostureObservation ??= new PostureObservationV2();
         preservedPayload.Objective.PostureObservation.Findings = CloneSet(payload.Objective.PostureFindings);
         preservedPayload.Objective.PostureObservation.Other = TrimToNull(payload.Objective.OtherPostureFinding);
@@ -490,7 +496,7 @@ public sealed class NoteWorkspacePayloadMapper
         preservedPayload.Objective.PalpationObservation.TenderMuscles = CloneSet(payload.Objective.TenderMuscles);
         preservedPayload.Objective.PalpationObservation.Other = TrimToNull(payload.Objective.PalpationComments);
         preservedPayload.Objective.PalpationObservation.IsNormal = payload.Objective.IsPalpationUnremarkable;
-        preservedPayload.Objective.ExerciseRows = MapExerciseRows(payload.Objective.ExerciseRows);
+        preservedPayload.Objective.ExerciseRows = MapExerciseRows(payload.Objective.ExerciseRows, editorIds);
 
         preservedPayload.Assessment.AssessmentNarrative = payload.Assessment.AssessmentNarrative;
         preservedPayload.Assessment.FindingsSummary = TrimToNull(payload.Assessment.FindingsSummary);
@@ -808,13 +814,14 @@ public sealed class NoteWorkspacePayloadMapper
             .ToList();
     }
 
-    private static List<ExerciseRowV2> MapExerciseRows(IEnumerable<ExerciseRowEntry> visibleRows)
+    private static List<ExerciseRowV2> MapExerciseRows(IEnumerable<ExerciseRowEntry> visibleRows, Dictionary<object, Guid>? editorIds)
     {
-        var rows = visibleRows
-            .Where(row =>
-                !string.IsNullOrWhiteSpace(row.SuggestedExercise)
-                || !string.IsNullOrWhiteSpace(row.ActualExercisePerformed))
-            .Select(row => new ExerciseRowV2
+        var rows = new List<ExerciseRowV2>();
+        foreach (var row in visibleRows)
+        {
+            if (string.IsNullOrWhiteSpace(row.SuggestedExercise) && string.IsNullOrWhiteSpace(row.ActualExercisePerformed))
+                continue;
+            var mapped = new ExerciseRowV2
             {
                 SourceItemId = TrimToNull(row.SourceItemId),
                 SourceCatalogVersion = TrimToNull(row.SourceCatalogVersion),
@@ -834,9 +841,10 @@ public sealed class NoteWorkspacePayloadMapper
                 IncludeInHomeExerciseProgram = row.IncludeInHomeExerciseProgram,
                 IsCheckedSuggestedExercise = row.IsCheckedSuggestedExercise,
                 IsSourceBacked = row.IsSourceBacked
-            })
-            .ToList();
-
+            };
+            rows.Add(mapped);
+            editorIds?.Add(mapped, row.EditorRowId);
+        }
         return rows;
     }
 
@@ -878,7 +886,7 @@ public sealed class NoteWorkspacePayloadMapper
 
     private static List<SpecialTestResultV2> MergeSpecialTests(
         IReadOnlyCollection<SpecialTestResultV2>? preservedEntries,
-        IEnumerable<SpecialTestEntry> visibleRows)
+        IEnumerable<SpecialTestEntry> visibleRows, Dictionary<object, Guid>? editorIds)
     {
         var preserved = (preservedEntries ?? [])
             .Select(entry => new SpecialTestResultV2
@@ -910,7 +918,7 @@ public sealed class NoteWorkspacePayloadMapper
                 continue;
             }
 
-            merged.Add(new SpecialTestResultV2
+            var mapped = new SpecialTestResultV2
             {
                 Name = name,
                 Side = string.IsNullOrWhiteSpace(row.Side)
@@ -920,7 +928,9 @@ public sealed class NoteWorkspacePayloadMapper
                 Notes = string.IsNullOrWhiteSpace(row.Notes)
                     ? existing?.Notes
                     : row.Notes.Trim()
-            });
+            };
+            merged.Add(mapped);
+            editorIds?.Add(mapped, row.EditorRowId);
         }
 
         return merged.Count > 0

@@ -1,6 +1,6 @@
 # Plan PR 21: Represent ROM by movement, side and active/passive measurement
 
-**The December 10 review fixes passed local verification. The earlier 15 passing CI checks belong to `60007dc8`.**
+**The three fixes from the review of `6aa1553f` passed the December 11 Release CoreCi rerun (3,065/3,065). The isolated Debug rerun passed all five cases.**
 
 - Requirements: R053, R054, R055, R057
 - Original plan status: Ready for Development
@@ -9,6 +9,18 @@
 - Expected GitHub number: #175; actual: [#177](https://github.com/BlackHouseDeveloper/PTDoc/pull/177)
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
 - Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
+
+## Review of published head 6aa1553f
+
+On December 11, GitHub returned 18 inline threads with 33 comments, 18 review submissions and no conversation comments. Three threads were open, eight had outdated diff locations and none of the comments were minimized. The three review summaries repeated the inline findings. The signed-in review sessions also recorded overlapping findings. The first recorded the note-read projection issue twice. The latest recorded separate WNL issues for the Daily read mapper, Daily write mapper and typed writer, all covered by one published thread. No additional suppressed or “Previously missed” issue appeared. The three generated migration designers listed as excluded had no findings. [First session](https://github.com/BlackHouseDeveloper/PTDoc/sessions/a5b3b04f-8c8f-4b42-a740-680fbd377a9a) · [Second session](https://github.com/BlackHouseDeveloper/PTDoc/sessions/5edb48fc-d358-44b3-8eab-e21a2a0c9ff4) · [Latest session](https://github.com/BlackHouseDeveloper/PTDoc/sessions/15b46387-6ca1-4958-82b3-de2364759ed1) · [Latest review](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#pullrequestreview-6280733410)
+
+| Finding | Classification on this head | Evidence and local regression |
+| --- | --- | --- |
+| [Typed measurement signature](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4873045791) | Valid | Signing and verification load typed metrics. The old hash covered six fields and omitted seven fields exposed by note and chart reads. New signatures cover all seven. Historical verification uses the original digest and signed JSON. A direct edit to a pre-migration note could populate just one typed row. Each populated row in that format requires its own matching signed observation. Fixed digest fixtures cover untouched, partially populated and versioned notes. Seven signature-service cases change each new field independently. |
+| [WNL-only observations](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4873045864) | Valid | Daily medical-necessity checks recognize a within-normal-limits observation as measured data. Both Daily mappers and the typed writer could discard it when value, mode and movement ID were absent. The regression saves a WNL observation alongside an empty placeholder, reads it through Daily, posts it again and checks the prior value, reference and provenance in typed storage and JSON. Both side and mode stay unknown. |
+| [Editor IDs after a save acknowledgement](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4873045950) | Valid | A quiet save applies the returned payload. Only ROM IDs were restored, although the Objective tab also keys MMT, special tests and exercises. Mapping now captures IDs for emitted rows before HTTP and restores them after filtering, reordering, prior-value enrichment or catalog normalization. Coverage includes duplicate rows, wire JSON without IDs and browser focus followed by another saved edit. |
+
+The 15 previously resolved findings are outdated on this head. The two dated review tables below identify every original thread and its regression. The six fixes from `6aa1553f` cover omitted workspace lists, Daily validation before conversion, direct PUT side validation, legacy PUT/DELETE, unambiguous non-ROM history and callbacks after a parameter render. The nine earlier dispositions cover the two provider upgrades, SQL Server index ownership, metadata-only saves, dimensioned blanks on Daily round trips, read projections, duplicate named cells, persistence of prior values and history-query projection. The additional WNL and save-acknowledgement cases above exercise distinct paths.
 
 ## December 10 review of published head 60007dc8
 
@@ -139,6 +151,12 @@ No merges, deployments, production-data changes, external messages or review-thr
 
 ## Current verification handoff
 
+The saved December 11 rerun reports confirm five passes in the isolated Debug run (three test methods) and 3,065 passes in Release CoreCi. CoreCi includes the WNL-only Daily round trip and the Objective editor identity regression. The reruns did not exercise the full Compliance suite, provider migration cycles, browser matrix or owning-project formatting. The provider and browser passes recorded below apply to earlier revisions.
+
+For the fixes from the review of `6aa1553f`, the December 11 verification run reported 3,055 passes and ten failures. The supplied summary omitted their names and errors. A separate unfiltered Debug run reported 3,647 passes, three failures and three PostgreSQL-only skips. The login and logout requests exceeded their 100-second HTTP timeouts. The concurrent-sync test rejected the second request as expected, then its held first request returned false. The relationship between the two runs' failures is unknown. Core CI uses serial xUnit collections for HTTP test-host contention. The Release rerun below saves its TRX in the printed results directory so individual failures can be inspected.
+
+The current handoff covers the Release build, focused tests, CoreCi, Compliance, owning-project formatting, disposable database verification and three Chromium widths. The browser cases also exercise MMT input focus after autosave and persistence of the next keystrokes. Local SQLite verification can run alone with `PTDOC_VERIFY_PROVIDERS=sqlite`. GitHub's provider jobs run the populated migration cycle on SQL Server and PostgreSQL after publication.
+
 For the six December 10 fixes, the developer confirmed that the Release build, focused regressions, CoreCi and owning-project formatting passed. The disposable SQLite, SQL Server and PostgreSQL checks passed, as did the three Chromium cases at 390, 768 and 1440 pixels.
 
 The detailed results in the following paragraphs describe the earlier run on `60007dc8`.
@@ -149,7 +167,7 @@ The Debug API and Web builds each reported zero warnings and zero errors. The de
 
 The initial Release build uses the test project from Core CI, which references Web, API, shared UI and the provider assemblies. The focused filter includes the integration points touched by the replay. The project formatting loop includes all five Core CI owners, shared UI and the three migration projects.
 
-Current lightweight checks passed for whitespace in the incremental diff, the tracked configuration secret scan, C# 12 syntax parsing of the 41 changed C# files, and discovery of three Chromium cases. Each new designer has the same model body as its provider snapshot. Removing exactly the seven new property blocks from each snapshot produces the corresponding main snapshot byte-for-byte. The following commands reproduce the local checks.
+The December 11 lightweight checks passed for whitespace in the incremental diff, the tracked configuration secret scan, C# 12 syntax parsing of all 46 changed C# files against main, and discovery of three Chromium cases. Each new migration designer has the same model body as its provider snapshot. Removing exactly the seven new property blocks from each snapshot produces the corresponding main snapshot byte-for-byte.
 
 ### Release build, regressions and formatting
 
@@ -163,9 +181,14 @@ Current lightweight checks passed for whitespace in the incremental diff, the tr
   dotnet restore "$tests"
   dotnet build "$tests" --no-restore --configuration Release
   dotnet test "$tests" --no-build -c Release --verbosity normal \
-    --filter 'FullyQualifiedName~ObjectiveMetric|FullyQualifiedName~RomMetricEndpointTests|FullyQualifiedName~RomObservationEditorTests|FullyQualifiedName~StructuredWorkspaceEditorsTests|FullyQualifiedName~NoteWorkspacePayloadMapperTests|FullyQualifiedName~NoteWorkspaceApiServiceTests|FullyQualifiedName~NoteWorkspaceV2ServiceTests|FullyQualifiedName~NoteWorkspacePageTests|FullyQualifiedName~NoteWriteServiceNormalizationTests|FullyQualifiedName~DailyNoteServiceTests|FullyQualifiedName~PdfIntegrationTests|FullyQualifiedName~SyncClientProtocolTests|FullyQualifiedName~LocalSyncOrchestratorTests|FullyQualifiedName~SignatureServiceTests|FullyQualifiedName~NoteHandoff|FullyQualifiedName~EncounterIntake|FullyQualifiedName~IntakeOutcome' \
+    --filter 'FullyQualifiedName~ObjectiveMetric|FullyQualifiedName~RomMetricEndpointTests|FullyQualifiedName~RomObservationEditorTests|FullyQualifiedName~StructuredWorkspaceEditorsTests|FullyQualifiedName~NoteWorkspacePayloadMapperTests|FullyQualifiedName~NoteWorkspaceApiServiceTests|FullyQualifiedName~NoteWorkspaceV2ServiceTests|FullyQualifiedName~NoteWorkspacePageTests|FullyQualifiedName~NoteWriteServiceNormalizationTests|FullyQualifiedName~DailyNoteServiceTests|FullyQualifiedName~PdfIntegrationTests|FullyQualifiedName~SyncClientProtocolTests|FullyQualifiedName~LocalSyncOrchestratorTests|FullyQualifiedName~HashServiceTests|FullyQualifiedName~SignatureServiceTests|FullyQualifiedName~NoteHandoff|FullyQualifiedName~EncounterIntake|FullyQualifiedName~IntakeOutcome' \
     -- xUnit.ParallelizeTestCollections=false
+  results_dir=$(mktemp -d "${TMPDIR:-/tmp}/ptdoc-pr177-coreci.XXXXXX")
+  echo "CoreCi results directory: $results_dir"
   dotnet test "$tests" --no-build -c Release --filter 'Category=CoreCi' --verbosity normal \
+    --results-directory "$results_dir" --logger 'trx;LogFileName=coreci.trx' \
+    -- xUnit.ParallelizeTestCollections=false
+  dotnet test "$tests" --no-build -c Release --filter 'Category=Compliance' --verbosity normal \
     -- xUnit.ParallelizeTestCollections=false
   for owner in Core Application Infrastructure Api UI Infrastructure.Migrations.Sqlite Infrastructure.Migrations.SqlServer Infrastructure.Migrations.Postgres; do
     dotnet format "src/PTDoc.$owner/PTDoc.$owner.csproj" --verify-no-changes --verbosity diagnostic

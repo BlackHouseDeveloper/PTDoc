@@ -227,8 +227,7 @@ public class SignatureService : ISignatureService
         {
             if (!string.IsNullOrWhiteSpace(note.SignatureHash))
             {
-                var currentHashLegacy = _hashService.GenerateHash(note);
-                var isValidLegacy = string.Equals(currentHashLegacy, note.SignatureHash, StringComparison.Ordinal);
+                var isValidLegacy = _hashService.VerifyHash(note, note.SignatureHash);
                 return new SignatureVerificationResult
                 {
                     Exists = true,
@@ -245,8 +244,7 @@ public class SignatureService : ISignatureService
             };
         }
 
-        var currentHash = _hashService.GenerateHash(note);
-        var isValid = string.Equals(currentHash, latestSignature.SignatureHash, StringComparison.Ordinal);
+        var isValid = _hashService.VerifyHash(note, latestSignature.SignatureHash);
 
         return new SignatureVerificationResult
         {

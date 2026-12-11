@@ -927,6 +927,50 @@ public sealed class SignatureServiceTests : IDisposable
         Assert.Equal("Document has been altered", verification.Message);
     }
 
+    [Theory]
+    [InlineData(nameof(ObjectiveMetric.Name))]
+    [InlineData(nameof(ObjectiveMetric.MovementId))]
+    [InlineData(nameof(ObjectiveMetric.MotionMode))]
+    [InlineData(nameof(ObjectiveMetric.PreviousValue))]
+    [InlineData(nameof(ObjectiveMetric.NormValue))]
+    [InlineData(nameof(ObjectiveMetric.ReferenceDocumentPath))]
+    [InlineData(nameof(ObjectiveMetric.ReferenceVersion))]
+    public async Task VerifySignature_DetectsChangeToEachTypedClinicalField(string field)
+    {
+        var signer = await CreateUserAsync(Roles.PT);
+        var patient = await CreatePatientAsync();
+        var note = await CreateNoteAsync(patient.Id, NoteType.Evaluation, CreateWorkspaceNoteContentWithDiagnosis());
+        var metric = new ObjectiveMetric
+        {
+            NoteId = note.Id,
+            BodyPart = BodyPart.Knee,
+            MetricType = MetricType.ROM,
+            Value = "110",
+            Side = "Right",
+            Unit = "degrees",
+            Name = "Flexion",
+            MovementId = "knee:flexion",
+            MotionMode = RomMotionMode.Active,
+            PreviousValue = "105",
+            NormValue = "recorded reference",
+            ReferenceDocumentPath = "catalog.md",
+            ReferenceVersion = "v1"
+        };
+        _context.ObjectiveMetrics.Add(metric);
+        await _context.SaveChangesAsync();
+        Assert.True((await _signatureService.SignNoteAsync(note.Id, signer.Id, Roles.PT, true, true)).Success);
+        var signedJson = note.ContentJson;
+        _context.ChangeTracker.Clear();
+        Assert.True((await _signatureService.VerifySignatureAsync(note.Id)).IsValid);
+
+        var stored = await _context.ObjectiveMetrics.SingleAsync(m => m.Id == metric.Id);
+        typeof(ObjectiveMetric).GetProperty(field)!.SetValue(stored, null);
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+        Assert.False((await _signatureService.VerifySignatureAsync(note.Id)).IsValid);
+        Assert.Equal(signedJson, (await _context.ClinicalNotes.SingleAsync(n => n.Id == note.Id)).ContentJson);
+    }
+
     [Fact]
     public async Task VerifySignature_NoSignature_ReturnsInvalid()
     {
