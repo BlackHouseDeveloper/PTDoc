@@ -39,8 +39,22 @@ public class ObjectiveVm
     public List<ExerciseRowEntry> ExerciseRows { get; set; } = new();
 }
 
-public sealed class ObjectiveMetricRowEntry
+public abstract class ObjectiveEditorRow
 {
+    // Editor-only identity survives cloned render models, including ambiguous duplicate legacy observations.
+    // The workspace mapper deliberately does not persist this as a clinical observation dimension.
+    public Guid EditorRowId { get; set; } = Guid.NewGuid();
+}
+
+public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
+{
+    public string? MovementId { get; set; }
+    public RomMotionMode? MotionMode { get; set; }
+    public string? ReferenceDocumentPath { get; set; }
+    public string? ReferenceVersion { get; set; }
+    public string? Side { get; set; }
+    public string? Unit { get; set; }
+
     public string Name { get; set; } = string.Empty;
     public string? BodyPart { get; set; }
     public MetricType MetricType { get; set; } = MetricType.Other;
@@ -50,7 +64,7 @@ public sealed class ObjectiveMetricRowEntry
     public bool IsWithinNormalLimits { get; set; }
 }
 
-public sealed class SpecialTestEntry
+public sealed class SpecialTestEntry : ObjectiveEditorRow
 {
     public string Name { get; set; } = string.Empty;
     public string? Side { get; set; }
@@ -58,7 +72,7 @@ public sealed class SpecialTestEntry
     public string? Notes { get; set; }
 }
 
-public sealed class ExerciseRowEntry
+public sealed class ExerciseRowEntry : ObjectiveEditorRow
 {
     public string? SourceItemId { get; set; }
     public string? SourceCatalogVersion { get; set; }

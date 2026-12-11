@@ -81,6 +81,81 @@ public sealed class HashServiceTests
         Assert.NotEqual(originalHash, _hashService.GenerateHash(changedContent));
     }
 
+    [Theory]
+    [InlineData("pre-migration", "FE9C0304F189500DFC81B0D905ADB65CF0347F5C2A6D149578500B766A7A4830")]
+    [InlineData("unclassified", "98F34FBA34370CF97A08BBA676F3E8ED7A84F709D653D3BC85423CF326FBFD92")]
+    [InlineData("dimensioned", "412E6F3D7233A08497FA16C67F0169530E7465CCFE25FF244891630767F04CC6")]
+    public void VerifyHash_HistoricalSignatureRequiresOriginalMeasurementEvidence(string fixture, string signedHash)
+    {
+        // Fixed SHA-256 fixtures from the original six-field projection.
+        var note = CreateNote();
+        var metric = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "110", Side = "Right", Unit = "degrees" };
+        if (fixture == "unclassified")
+        {
+            note.ContentJson = """{"objective":{"measurementSchemaVersion":null,"metrics":[{"bodyPart":0,"metricType":0,"value":"110","side":"Right","unit":"degrees","name":"Flexion"}]},"schemaVersion":2}""";
+            metric.Name = "Flexion";
+        }
+        else if (fixture == "dimensioned")
+        {
+            note.ContentJson = """{"objective":{"measurementSchemaVersion":1,"metrics":[{"bodyPart":0,"metricType":0,"value":"110","side":"Right","unit":"degrees","name":"Flexion","movementId":"knee:flexion","motionMode":1}]},"schemaVersion":2}""";
+            metric.Name = "Flexion";
+            metric.MovementId = "knee:flexion";
+            metric.MotionMode = RomMotionMode.Active;
+        }
+        note.ObjectiveMetrics.Add(metric);
+        Assert.True(_hashService.VerifyHash(note, signedHash));
+        metric.MotionMode = RomMotionMode.Passive;
+        Assert.False(_hashService.VerifyHash(note, signedHash));
+        if (fixture != "pre-migration")
+        {
+            metric.Name = metric.MovementId = null;
+            metric.MotionMode = null;
+            Assert.False(_hashService.VerifyHash(note, signedHash));
+        }
+    }
+
+    [Fact]
+    public void VerifyHash_LegacyDirectEditRequiresDistinctSignedEvidenceForEachPopulatedRow()
+    {
+        const string signedHash = "3C33C3497AE2E5530465511CFF56FD2E3A7346AEB1F02E5A1F6B5F80DCFC74F2";
+        var note = CreateNote(contentJson: """{"schemaVersion":2,"objective":{"metrics":[{"bodyPart":0,"metricType":0,"value":"44","name":"Flexion","previousValue":"40"},{"bodyPart":0,"metricType":0,"value":"44","name":"Extension"}]}}""");
+        var edited = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Flexion", PreviousValue = "40" };
+        var untouched = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44" };
+        note.ObjectiveMetrics.Add(edited);
+        note.ObjectiveMetrics.Add(untouched);
+
+        Assert.True(_hashService.VerifyHash(note, signedHash));
+        edited.PreviousValue = "41";
+        Assert.False(_hashService.VerifyHash(note, signedHash));
+        edited.PreviousValue = "40";
+        untouched.Name = edited.Name;
+        untouched.PreviousValue = edited.PreviousValue;
+        Assert.False(_hashService.VerifyHash(note, signedHash));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void VerifyHash_NullMarkerCannotAuthenticateErasedHistoricalMetadata(bool retainFirstRowMetadata)
+    {
+        const string signedHash = "6D11FB0D05C09A6C52378159F3BF207205A396D203A14F9797EF11EC11516290";
+        var note = CreateNote(contentJson: """{"schemaVersion":2,"objective":{"measurementSchemaVersion":null,"metrics":[{"bodyPart":0,"metricType":0,"value":"44","name":"Flexion","previousValue":"40"},{"bodyPart":0,"metricType":0,"value":"44","name":"Extension"}]}}""");
+        var first = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Flexion", PreviousValue = "40" };
+        var second = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Extension" };
+        note.ObjectiveMetrics.Add(first);
+        note.ObjectiveMetrics.Add(second);
+        Assert.True(_hashService.VerifyHash(note, signedHash));
+
+        second.Name = null;
+        if (!retainFirstRowMetadata)
+        {
+            first.Name = null;
+            first.PreviousValue = null;
+        }
+        // These are also the observable states of a never-backfilled or partially backfilled note.
+        Assert.False(_hashService.VerifyHash(note, signedHash));
+    }
+
     [Fact]
     public void GenerateHash_MetadataOnlyChange_ReturnsSameHash()
     {

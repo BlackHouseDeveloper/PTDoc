@@ -25,6 +25,97 @@ public sealed class NoteWorkspaceApiServiceTests
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task SaveDraftAsync_PreservesRomEditorIdentityWithoutPuttingItInClinicalJson()
+    {
+        var rows = new List<ObjectiveMetricRowEntry>
+        {
+            new() { Name = "Flexion", BodyPart = "Other", MetricType = MetricType.ROM, Value = "24", PreviousValue = "20" },
+            new() { Name = "Flexion", BodyPart = "Other", MetricType = MetricType.ROM, Value = "24" }
+        };
+        var handler = new StubHttpMessageHandler(async (request, ct) =>
+        {
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            Assert.DoesNotContain("editorRowId", body, StringComparison.OrdinalIgnoreCase);
+            var saved = JsonSerializer.Deserialize<NoteWorkspaceV2SaveRequest>(body, JsonOptions)!.Payload;
+            saved.Objective.Metrics.Reverse();
+            Assert.All(saved.Objective.Metrics, row => Assert.Equal(BodyPart.Other, row.BodyPart));
+            return StubHttpMessageHandler.JsonResponse(JsonSerializer.Serialize(new NoteWorkspaceV2SaveResponse
+            {
+                Workspace = new() { NoteId = Guid.NewGuid(), Payload = saved }
+            }, JsonOptions));
+        });
+        var result = await CreateService(handler).SaveDraftAsync(new NoteWorkspaceDraft
+        {
+            PatientId = Guid.NewGuid(),
+            WorkspaceNoteType = "Evaluation Note",
+            DateOfService = DateTime.UtcNow.Date,
+            Payload = new() { Objective = new() { SelectedBodyPart = "Knee", Metrics = rows } }
+        });
+        Assert.True(result.Success);
+        Assert.Equal(rows.Select(row => row.EditorRowId).Reverse(), result.Payload!.Objective.Metrics.Select(row => row.EditorRowId));
+    }
+
+    [Fact]
+    public async Task SaveDraftAsync_RestoresAllKeyedObjectiveRowsAfterFilteringAndNormalization()
+    {
+        var objective = new ObjectiveVm
+        {
+            Metrics =
+            [
+                new() { Name = "Flexion", MetricType = MetricType.MMT, Value = "4/5" },
+                new() { Name = "Flexion", MetricType = MetricType.MMT, Value = "3/5" }
+            ],
+            SpecialTests =
+            [
+                new(),
+                new() { Name = "Test", Result = "Positive", Notes = "First" },
+                new() { Name = "Test", Result = "Positive", Notes = "Second" },
+                new() { Name = "Test", Result = "Positive", Notes = "Second" }
+            ],
+            ExerciseRows =
+            [
+                new(),
+                new() { SuggestedExercise = "Exercise", Notes = "First" },
+                new() { SuggestedExercise = "Exercise", Notes = "Second" },
+                new() { SourceItemId = "catalog-row", SuggestedExercise = "Former name" }
+            ]
+        };
+        var handler = new StubHttpMessageHandler(async (request, ct) =>
+        {
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            Assert.DoesNotContain("editorRowId", body, StringComparison.OrdinalIgnoreCase);
+            var saved = JsonSerializer.Deserialize<NoteWorkspaceV2SaveRequest>(body, JsonOptions)!.Payload;
+            saved.Objective.Metrics.Reverse();
+            saved.Objective.Metrics[0].PreviousValue = "2/5";
+            saved.Objective.Metrics[1].PreviousValue = "3/5";
+            Assert.Equal(3, saved.Objective.SpecialTests.Count);
+            saved.Objective.SpecialTests.Reverse();
+            Assert.Equal(3, saved.Objective.ExerciseRows.Count);
+            saved.Objective.ExerciseRows.Reverse();
+            saved.Objective.ExerciseRows[0].SuggestedExercise = "Current catalog name";
+            return StubHttpMessageHandler.JsonResponse(JsonSerializer.Serialize(new NoteWorkspaceV2SaveResponse
+            {
+                Workspace = new() { NoteId = Guid.NewGuid(), Payload = saved }
+            }, JsonOptions));
+        });
+        var result = await CreateService(handler).SaveDraftAsync(new NoteWorkspaceDraft
+        {
+            PatientId = Guid.NewGuid(),
+            WorkspaceNoteType = "Evaluation Note",
+            DateOfService = DateTime.UtcNow.Date,
+            Payload = new() { Objective = objective }
+        });
+        Assert.True(result.Success);
+        var returned = result.Payload!.Objective;
+        Assert.Equal(objective.Metrics.Select(r => r.EditorRowId).Reverse(), returned.Metrics.Select(r => r.EditorRowId));
+        Assert.Equal("2/5", returned.Metrics[0].PreviousValue);
+        // Identical special-test snapshots keep occurrence order.
+        Assert.Equal(new[] { objective.SpecialTests[2].EditorRowId, objective.SpecialTests[3].EditorRowId, objective.SpecialTests[1].EditorRowId },
+            returned.SpecialTests.Select(r => r.EditorRowId));
+        Assert.Equal(objective.ExerciseRows.Skip(1).Reverse().Select(r => r.EditorRowId), returned.ExerciseRows.Select(r => r.EditorRowId));
+    }
+
+    [Fact]
     public async Task SaveDraftAsync_ProgressNote_UsesV2WorkspaceEndpoint()
     {
         var patientId = Guid.NewGuid();

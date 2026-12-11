@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using PTDoc.Application.Compliance;
 using PTDoc.Core.Models;
 using PTDoc.Application.Outcomes;
@@ -280,8 +282,19 @@ public sealed class SubjectNarrativeContextV2
 
 public sealed class WorkspaceObjectiveV2
 {
+    private List<ObjectiveMetricInputV2> _metrics = new();
+    internal bool ReceivedMetricsList { get; private set; }
+    public int? MeasurementSchemaVersion { get; set; }
     public BodyPart PrimaryBodyPart { get; set; } = BodyPart.Other;
-    public List<ObjectiveMetricInputV2> Metrics { get; set; } = new();
+    public List<ObjectiveMetricInputV2> Metrics
+    {
+        get => _metrics;
+        set
+        {
+            _metrics = value;
+            ReceivedMetricsList = value is not null;
+        }
+    }
     public List<string> RecommendedOutcomeMeasures { get; set; } = new();
     public List<OutcomeMeasureEntryV2> OutcomeMeasures { get; set; } = new();
     public List<SpecialTestResultV2> SpecialTests { get; set; } = new();
@@ -294,6 +307,30 @@ public sealed class WorkspaceObjectiveV2
 
 public sealed class ObjectiveMetricInputV2
 {
+    public static ObjectiveMetricInputV2 FromMetric(ObjectiveMetric metric) => new()
+    {
+        Name = metric.Name ?? string.Empty,
+        BodyPart = metric.BodyPart,
+        MetricType = metric.MetricType,
+        Value = metric.Value,
+        IsWithinNormalLimits = metric.IsWNL,
+        NormValue = metric.NormValue,
+        PreviousValue = metric.PreviousValue,
+        MovementId = metric.MovementId,
+        Side = metric.Side,
+        MotionMode = metric.MotionMode,
+        Unit = metric.Unit,
+        ReferenceDocumentPath = metric.ReferenceDocumentPath,
+        ReferenceVersion = metric.ReferenceVersion
+    };
+
+    public string? MovementId { get; set; }
+    public RomMotionMode? MotionMode { get; set; }
+    public string? ReferenceDocumentPath { get; set; }
+    public string? ReferenceVersion { get; set; }
+    public string? Side { get; set; }
+    public string? Unit { get; set; }
+
     public string Name { get; set; } = string.Empty;
     public BodyPart BodyPart { get; set; } = BodyPart.Other;
     public MetricType MetricType { get; set; } = MetricType.Other;
@@ -532,7 +569,7 @@ public sealed class WorkspaceProgressNoteQuestionnaireV2
     public string? AdditionalInformation { get; set; }
 }
 
-public sealed class NoteWorkspaceV2SaveRequest
+public sealed class NoteWorkspaceV2SaveRequest : IJsonOnDeserialized
 {
     public Guid? NoteId { get; set; }
     public DateTime? ExpectedLastModifiedUtc { get; set; }
@@ -543,6 +580,13 @@ public sealed class NoteWorkspaceV2SaveRequest
     public bool IsReEvaluation { get; set; }
     public NoteWorkspaceV2Payload Payload { get; set; } = new();
     public OverrideSubmission? Override { get; set; }
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        // On a save, only an explicitly supplied empty array may clear versioned rows.
+        if (Payload?.Objective is { MeasurementSchemaVersion: not null, ReceivedMetricsList: false })
+            throw new JsonException("A versioned objective section requires a measurements list.");
+    }
 }
 
 public sealed class NoteWorkspaceV2LoadResponse

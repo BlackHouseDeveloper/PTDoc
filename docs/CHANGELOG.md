@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Plan 21 range of motion
+
+- Direct measurement edits on mixed-storage drafts preserve previously relational-only observations in the workspace snapshot. Ambiguous copies return a conflict before any measurement is saved.
+
+- PDF exports include stored range-of-motion observations when an unversioned note has only other measurement types in its JSON. Versioned notes retain their recorded ROM selection, including an empty selection.
+
+- New note signatures cover all seven typed measurement fields. An older signature still verifies after a pre-signing direct edit copied metadata into one measurement, provided the signed JSON supports each populated row. Daily reads, saves and typed storage retain within-normal-limits observations with an empty value and their recorded references. Objective inputs keep focus and row identity when autosave applies saved measurements, special tests and exercises. [Current verification results](client-review/plan-21.md#current-verification-handoff)
+- Reject incomplete versioned measurement lists on workspace and Daily saves. Direct edits enforce canonical ROM sides and preserve recorded metadata on uniquely identifiable pre-migration observations.
+- Restore unambiguous non-ROM comparisons from older measurements. Queued MMT, special-test and exercise edits follow their original editor row across renders.
+- Record knee and other paired movements independently by side and active/passive mode. Spine measurements remain unsided. The editor shows the catalog reference and its source separately from previous and current measurements.
+- Keep each observation with its original region during editing and save/reload. Workspace, Daily, generic note and offline writes retain the dimensions. Generic and offline writes reject unreadable versioned measurement lists before converting legacy content. Note, patient chart and PDF reads carry the same clinical values. Unknown historical dimensions stay unknown.
+- Add seven nullable objective measurement columns after the clinician handoff migration on SQLite, SQL Server and PostgreSQL. Downgrading drops those seven fields. The populated legacy upgrade, downgrade and re-upgrade passed on all three providers. [Plan 21 verification](client-review/plan-21.md#current-verification-handoff)
+
 ### Added - Client review Plan 18
 
 - The clinician handoff dialog isolates the header and sidebar while open and restores their accessibility on dismissal. After a lost response, clinicians can resume the original send even if a later draft save fails. New sends still require a successful draft check.
