@@ -133,6 +133,29 @@ public sealed class HashServiceTests
         Assert.False(_hashService.VerifyHash(note, signedHash));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void VerifyHash_NullMarkerCannotAuthenticateErasedHistoricalMetadata(bool retainFirstRowMetadata)
+    {
+        const string signedHash = "6D11FB0D05C09A6C52378159F3BF207205A396D203A14F9797EF11EC11516290";
+        var note = CreateNote(contentJson: """{"schemaVersion":2,"objective":{"measurementSchemaVersion":null,"metrics":[{"bodyPart":0,"metricType":0,"value":"44","name":"Flexion","previousValue":"40"},{"bodyPart":0,"metricType":0,"value":"44","name":"Extension"}]}}""");
+        var first = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Flexion", PreviousValue = "40" };
+        var second = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Extension" };
+        note.ObjectiveMetrics.Add(first);
+        note.ObjectiveMetrics.Add(second);
+        Assert.True(_hashService.VerifyHash(note, signedHash));
+
+        second.Name = null;
+        if (!retainFirstRowMetadata)
+        {
+            first.Name = null;
+            first.PreviousValue = null;
+        }
+        // These are also the observable states of a never-backfilled or partially backfilled note.
+        Assert.False(_hashService.VerifyHash(note, signedHash));
+    }
+
     [Fact]
     public void GenerateHash_MetadataOnlyChange_ReturnsSameHash()
     {

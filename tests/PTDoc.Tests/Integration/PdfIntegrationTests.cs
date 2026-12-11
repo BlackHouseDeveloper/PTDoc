@@ -13,6 +13,7 @@ using PTDoc.Application.Outcomes;
 using PTDoc.Application.Pdf;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.Data;
+using PTDoc.Infrastructure.Notes.Workspace;
 using PTDoc.Infrastructure.Pdf;
 using PTDoc.Infrastructure.Outcomes;
 using PTDoc.Infrastructure.ReferenceData;
@@ -409,6 +410,36 @@ public class PdfIntegrationTests : IAsyncDisposable
         Assert.Contains("Tactile cueing", hierarchyText, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Response: Improved mobility", hierarchyText, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("HEP linked", hierarchyText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(null, MetricType.MMT, true)]
+    [InlineData(null, MetricType.ROM, false)]
+    [InlineData(1, MetricType.MMT, false)]
+    [InlineData(1, null, false)]
+    public async Task RomExport_SelectsStoredRomOnlyForLegacyObjectivesWithoutJsonRom(
+        int? version, MetricType? jsonMetric, bool expectStored)
+    {
+        var dto = CreateRomWorkspaceV2ExportDto();
+        var payload = new NoteWorkspaceV2Payload { NoteType = NoteType.Evaluation };
+        payload.Objective.MeasurementSchemaVersion = version;
+        if (jsonMetric.HasValue)
+            payload.Objective.Metrics.Add(new ObjectiveMetricInputV2 { MetricType = jsonMetric.Value, Value = "JSON reading" });
+        dto.ContentJson = JsonSerializer.Serialize(payload);
+
+        var note = new ClinicalNote { Id = dto.NoteId, Patient = new Patient(), ContentJson = dto.ContentJson };
+        var metric = new ObjectiveMetric { MetricType = MetricType.ROM, Value = "Stored reading" };
+        note.ObjectiveMetrics.Add(metric);
+        _context.ClinicalNotes.Add(note);
+        await _context.SaveChangesAsync();
+
+        var stored = await ObjectiveMetricPersistence.ReadLegacyRomForExportAsync(_context, dto.NoteId, dto.ContentJson);
+        Assert.Equal(expectStored ? 1 : 0, stored.Count);
+        // Supply a stale fallback to exercise the renderer independently of the database reader.
+        dto.StoredRomMetrics = expectStored ? stored : [ObjectiveMetricInputV2.FromMetric(metric)];
+        var output = FlattenNodeText(_hierarchyBuilder.Build(dto).Root);
+        Assert.Equal(expectStored, output.Contains("Stored reading", StringComparison.Ordinal));
+        Assert.Equal(jsonMetric.HasValue, output.Contains("JSON reading", StringComparison.Ordinal));
     }
 
     [Fact]

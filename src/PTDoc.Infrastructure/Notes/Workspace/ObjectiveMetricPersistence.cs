@@ -11,13 +11,16 @@ public static class ObjectiveMetricPersistence
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    internal static bool HasAuthoritativeRom(WorkspaceObjectiveV2? objective) =>
+        objective?.MeasurementSchemaVersion is not null || objective?.Metrics?.Any(m => m?.MetricType == MetricType.ROM) == true;
+
     public static async Task<IReadOnlyList<ObjectiveMetricInputV2>> ReadLegacyRomForExportAsync(
         ApplicationDbContext db, Guid noteId, string contentJson, CancellationToken ct = default)
     {
         try
         {
             var payload = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(contentJson, JsonOptions);
-            if (payload?.Objective?.MeasurementSchemaVersion is not null || payload?.Objective?.Metrics?.Count > 0)
+            if (HasAuthoritativeRom(payload?.Objective))
                 return [];
         }
         catch (JsonException) { /* A legacy note can have only relational measurements. */ }

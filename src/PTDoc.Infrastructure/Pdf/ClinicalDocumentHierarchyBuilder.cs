@@ -9,6 +9,7 @@ using PTDoc.Application.Notes.Workspace;
 using PTDoc.Application.Pdf;
 using PTDoc.Application.ReferenceData;
 using PTDoc.Core.Models;
+using PTDoc.Infrastructure.Notes.Workspace;
 
 namespace PTDoc.Infrastructure.Pdf;
 
@@ -512,8 +513,10 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
 
     private static ClinicalDocumentNode BuildRangeOfMotionTable(NoteExportDto noteData, NoteWorkspaceV2Payload? workspace)
     {
-        var metrics = workspace?.Objective.Metrics is { Count: > 0 } entries ? entries : noteData.StoredRomMetrics;
-        var rows = metrics.Where(metric => metric.MetricType == MetricType.ROM)
+        var metrics = ObjectiveMetricPersistence.HasAuthoritativeRom(workspace?.Objective)
+            ? workspace?.Objective?.Metrics ?? []
+            : noteData.StoredRomMetrics;
+        var rows = metrics.Where(metric => metric?.MetricType == MetricType.ROM)
             .Select(metric => Row(
                 $"{metric.BodyPart}: {metric.Name}",
                 metric.Side ?? (metric.MotionMode.HasValue && ObjectiveMetricDimensions.IsSpine(metric.BodyPart) ? "Unsided" : "Side not recorded"),
