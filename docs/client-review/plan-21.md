@@ -10,6 +10,43 @@
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
 - Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
 
+## Review of published head b34c5c00
+
+On December 12, local HEAD, the tracking branch and PR #177 matched `b34c5c00aa2b82f613c73ce70b263b29cc895319`. All 15 GitHub checks passed for that revision. The developer subsequently confirmed that the Release build, focused tests, CoreCi and formatting passed locally for both fixes below.
+
+The paginated review data contained 25 threads, 47 inline comments including replies, 29 reviews and zero conversation comments. Three threads were open, 14 had outdated locations and no inline comments were minimized. The seven review summaries repeat the inline findings. None contained a separate *Previously missed* section. The seventh session’s stored MMT comment duplicates its inline thread. The earlier sessions’ withdrawn/reposted read-projection report, WNL read/write/storage reports, mixed-storage mutation report and AI input report also overlap published findings. The earlier session-only SOAP/discharge dimension finding is included in the count. The three excluded generated designers were file exclusions. [Review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#pullrequestreview-6313523412) · [Seventh review session](https://github.com/BlackHouseDeveloper/PTDoc/sessions/9580d57b-3856-4249-a265-978f0a9f09dd)
+
+| Finding | Classification | Evidence and disposition |
+| --- | --- | --- |
+| [WNL omitted from SOAP review](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4899046978) | Valid | The editor records WNL independently of the numeric value. SOAP formatted only value and norm. The discharge card also skipped rows with empty values. Both displays now use the recorded result, including WNL alongside a value when both exist. Component cases cover WNL alone, WNL with a number, and a reference with no patient result. |
+| [Legacy non-ROM Other region](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4899046998) | Valid | The dropdown’s empty option means “Use primary body part.” It has no Other option. Loading a literal Other bypassed both the existing draft-save fallback and the assessment-input fallback. The mapper now loads non-ROM Other into the empty option. Tests cover MMT with an inherited or recorded region, ROM with an explicitly unknown region, and the actual inputs passed to the assessment component. |
+| [Historical null-marker signature](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4889271441) | Ambiguous | The six-field digest and signed JSON cannot distinguish an untouched legacy row from one whose later metadata was erased. The fixed-digest null-marker cases cover both partial and complete absence. Verification reports that the historical digest matches but the metadata cannot be verified. A positive result requires authenticated original typed fields or trustworthy writer/backfill evidence. Leave open. |
+
+The other 23 distinct findings are outdated. Twenty are mapped to current code and tests in the preceding pass’s evidence table below. Of the remaining three, `VerifyHash_AbsentMarkerCannotAuthenticateErasedDirectEdit` covers partial and complete erasure, `AssessmentInputs_UseCurrentMeasurementsForSelectedRegion` covers stale and cross-region ROM inputs, and `ReviewAndDischarge_ShowTheDimensionsOfEachRomReading` covers the session-only four-cell display issue. These fixes shipped in `b34c5c00`. The new WNL finding concerns displaying the patient result after successful persistence. The new MMT finding concerns a legacy region sentinel in a separate metric type.
+
+Only the two newly fixed inline threads are eligible for reply and resolution after verification and authorized publication.
+
+### Verification for the WNL and primary-region fixes
+
+The Release test project builds the shared UI. Run the focused tests, serial CoreCi and the UI and test-project formatting checks from the checkout root.
+
+```bash
+(
+  set -e
+  export Jwt__SigningKey="$(openssl rand -hex 32)"
+  export IntakeInvite__SigningKey="$(openssl rand -hex 32)"
+  tests=tests/PTDoc.Tests/PTDoc.Tests.csproj
+  dotnet restore "$tests"
+  dotnet build "$tests" -c Release --no-restore
+  dotnet test "$tests" -c Release --no-build --verbosity normal \
+    --filter 'FullyQualifiedName~SoapReviewPageTests|FullyQualifiedName~DischargeDocumentationComponentsTests|FullyQualifiedName~NoteWorkspacePayloadMapperTests|FullyQualifiedName~AssessmentInputs_UseCurrentMeasurementsForSelectedRegion|FullyQualifiedName~ObjectiveTab_RomPinsRegionWhileLegacyMmtRetainsPrimaryFallback|FullyQualifiedName~DailyRoundTrip_PreservesWnlOnlyObservationWithoutInferringDimensions' \
+    -- xUnit.ParallelizeTestCollections=false
+  dotnet test "$tests" -c Release --no-build --filter 'Category=CoreCi' --verbosity normal -- xUnit.ParallelizeTestCollections=false
+  dotnet format src/PTDoc.UI/PTDoc.UI.csproj --verify-no-changes --verbosity diagnostic
+  dotnet format "$tests" --verify-no-changes --verbosity diagnostic
+)
+```
+
 ## Review of published head b0233531
 
 Local HEAD, the tracking branch and PR #177 matched `b0233531da9995c5e9d6c942dc71c3c85db575e3` on December 11. All 15 GitHub checks passed for that commit. On December 12 the developer confirmed that the Release build, focused tests, CoreCi, Compliance and formatting passed for all three subsequent fixes below.

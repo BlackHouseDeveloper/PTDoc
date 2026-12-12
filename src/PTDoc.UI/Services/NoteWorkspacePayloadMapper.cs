@@ -145,7 +145,9 @@ public sealed class NoteWorkspacePayloadMapper
                     .Select(metric => new ObjectiveMetricRowEntry
                     {
                         Name = metric.MetricType == MetricType.ROM ? metric.Name : ResolveMetricName(metric),
-                        BodyPart = metric.BodyPart.ToString(),
+                        BodyPart = metric.MetricType != MetricType.ROM && metric.BodyPart == BodyPart.Other
+                            ? null
+                            : metric.BodyPart.ToString(),
                         MovementId = metric.MovementId,
                         MotionMode = metric.MotionMode,
                         Side = metric.Side,

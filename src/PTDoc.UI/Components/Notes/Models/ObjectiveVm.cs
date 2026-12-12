@@ -63,6 +63,13 @@ public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
     public string? NormValue { get; set; }
     public bool IsWithinNormalLimits { get; set; }
 
+    public string GetMeasurementResult()
+    {
+        var value = Value?.Trim() ?? string.Empty;
+        if (!IsWithinNormalLimits) return value;
+        return value.Length == 0 ? "Within normal limits" : $"{value} (Within normal limits)";
+    }
+
     public string GetMeasurementLabel()
     {
         if (MetricType != MetricType.ROM) return Name?.Trim() ?? string.Empty;

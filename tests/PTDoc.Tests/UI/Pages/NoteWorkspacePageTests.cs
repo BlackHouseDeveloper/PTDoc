@@ -2154,7 +2154,8 @@ public sealed class NoteWorkspacePageTests : TestContext
                 [
                     new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Side = "Left", MotionMode = RomMotionMode.Active, Unit = "degrees", Value = "90" },
                     new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Side = "Right", MotionMode = RomMotionMode.Passive, Unit = "degrees", Value = "98" },
-                    new() { Name = "Flexion", BodyPart = BodyPart.Cervical, MetricType = MetricType.ROM, Unit = "degrees", Value = "44" }
+                    new() { Name = "Flexion", BodyPart = BodyPart.Cervical, MetricType = MetricType.ROM, Unit = "degrees", Value = "44" },
+                    new() { Name = "Extension", BodyPart = BodyPart.Other, MetricType = MetricType.MMT, Value = "4/5" }
                 ]
             }
         });
@@ -2185,6 +2186,9 @@ public sealed class NoteWorkspacePageTests : TestContext
         Assert.All(metrics, input => Assert.Equal("Knee", input.BodyPart));
         Assert.Equal(new[] { "Knee Flexion Left Active (degrees); 98", "Knee Flexion Right Passive (degrees); 98" },
             metrics.Select(input => input.Value));
+        var strength = Assert.Single(assessment.ObjectiveInputs, input => input.Label == "Objective metric - MMT");
+        Assert.Equal("Knee", strength.BodyPart);
+        Assert.Equal("Extension; 4/5", strength.Value);
     }
 
     [Theory]

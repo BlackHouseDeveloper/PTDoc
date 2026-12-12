@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed - Plan 21 range of motion
 
+- SOAP review and discharge summaries show “Within normal limits” when recorded, including observations without a numeric value. Legacy non-ROM measurements stored with region `Other` use the editor’s primary region for draft saves and assessment inputs. ROM retains its recorded region.
 - SOAP review and discharge summaries distinguish ROM readings by region, movement, side, mode and unit. Assessment generation uses current measurements from the selected region.
 - Signature verification reports when a historical digest matches but the signed record cannot confirm the stored measurement metadata. This includes partially or wholly missing metadata on legacy notes.
 

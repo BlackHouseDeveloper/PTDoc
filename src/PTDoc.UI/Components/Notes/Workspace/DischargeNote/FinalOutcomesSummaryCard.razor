@@ -81,12 +81,11 @@
                     entry.Date is null || entry.Date == default ? null : entry.Date.Value.ToString("M/d/yyyy", CultureInfo.InvariantCulture))));
 
             rows.AddRange(Objective.Metrics
-                .Where(metric => !string.IsNullOrWhiteSpace(metric.Value))
                 .Select(metric => new OutcomeRow(
                     metric.GetMeasurementLabel(),
-                    metric.Value.Trim(),
+                    metric.GetMeasurementResult(),
                     string.IsNullOrWhiteSpace(metric.PreviousValue) ? null : $"Previous {metric.PreviousValue.Trim()}"))
-                .Where(row => !string.IsNullOrWhiteSpace(row.Label)));
+                .Where(row => !string.IsNullOrWhiteSpace(row.Label) && row.Value.Length > 0));
 
             return rows;
         }

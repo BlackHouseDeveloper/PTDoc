@@ -491,6 +491,30 @@ public sealed class NoteWorkspacePayloadMapperTests
         Assert.Equal(BodyPart.Knee, Assert.Single(structuredPayload.Objective.Metrics).BodyPart);
     }
 
+    [Theory]
+    [InlineData(MetricType.MMT, BodyPart.Other, null, BodyPart.Knee)]
+    [InlineData(MetricType.MMT, BodyPart.Shoulder, "Shoulder", BodyPart.Shoulder)]
+    [InlineData(MetricType.ROM, BodyPart.Other, "Other", BodyPart.Other)]
+    public void LegacyMetricRegion_LoadsAndSavesThroughTheEditor(MetricType type, BodyPart region, string? editorRegion, BodyPart savedRegion)
+    {
+        var stored = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Evaluation,
+            Objective = new WorkspaceObjectiveV2
+            {
+                PrimaryBodyPart = BodyPart.Knee,
+                Metrics = [new() { MetricType = type, BodyPart = region, Name = "Flexion", Value = "4" }]
+            }
+        };
+
+        var editor = _mapper.MapToUiPayload(stored);
+        Assert.Equal(editorRegion, Assert.Single(editor.Objective.Metrics).BodyPart);
+        Assert.Equal(region, Assert.Single(stored.Objective.Metrics).BodyPart);
+        var saved = Assert.Single(_mapper.MapToV2Payload(editor, NoteType.Evaluation).Objective.Metrics);
+        Assert.Equal(savedRegion, saved.BodyPart);
+        Assert.Equal("4", saved.Value);
+    }
+
     [Fact]
     public void MapToUiPayload_MetricBodyPartsRemainPinnedWhenPrimaryRegionChanges()
     {

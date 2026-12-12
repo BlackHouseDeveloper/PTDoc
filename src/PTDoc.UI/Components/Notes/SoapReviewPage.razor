@@ -935,9 +935,10 @@
         }
 
         var parts = new List<string> { label };
-        if (!string.IsNullOrWhiteSpace(entry.Value))
+        var result = entry.GetMeasurementResult();
+        if (result.Length > 0)
         {
-            parts.Add(entry.Value.Trim());
+            parts.Add(result);
         }
 
         if (!string.IsNullOrWhiteSpace(entry.NormValue))
