@@ -62,6 +62,18 @@ public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
     public string? PreviousValue { get; set; }
     public string? NormValue { get; set; }
     public bool IsWithinNormalLimits { get; set; }
+
+    public string GetMeasurementLabel()
+    {
+        if (MetricType != MetricType.ROM) return Name?.Trim() ?? string.Empty;
+        var movement = string.IsNullOrWhiteSpace(Name) ? MovementId : Name.Trim();
+        if (string.IsNullOrWhiteSpace(movement) && string.IsNullOrWhiteSpace(Value) && string.IsNullOrWhiteSpace(PreviousValue) &&
+            string.IsNullOrWhiteSpace(NormValue) && !IsWithinNormalLimits) return string.Empty;
+        var region = BodyPart == "PelvicFloor" ? "Pelvic Floor" : BodyPart;
+        var parts = new[] { region, movement ?? "ROM", Side, MotionMode?.ToString() };
+        var label = string.Join(" ", parts.Where(part => !string.IsNullOrWhiteSpace(part)));
+        return string.IsNullOrWhiteSpace(Unit) ? label : $"{label} ({Unit.Trim()})";
+    }
 }
 
 public sealed class SpecialTestEntry : ObjectiveEditorRow

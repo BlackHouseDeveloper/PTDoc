@@ -19,43 +19,57 @@ public sealed class HashService : IHashService
 
     public string GenerateHash(ClinicalNote note) => GenerateHash(note, includeDimensions: true);
 
-    public bool VerifyHash(ClinicalNote note, string expectedHash)
+    public HashVerificationStatus VerifyHash(ClinicalNote note, string expectedHash)
     {
-        if (GenerateHash(note) == expectedHash) return true;
-        if (GenerateHash(note, includeDimensions: false) != expectedHash) return false;
+        if (GenerateHash(note) == expectedHash) return HashVerificationStatus.Verified;
+        if (GenerateHash(note, includeDimensions: false) != expectedHash) return HashVerificationStatus.Altered;
 
-        // The old hash covered ContentJson and six typed fields. Migrated rows have
-        // seven null columns. Early versioned writers also recorded their dimensions
-        // in the signed JSON, so verify that evidence before accepting the old hash.
-        var rowsWithMetadata = note.ObjectiveMetrics.Where(m => m.Name is not null || m.PreviousValue is not null || m.NormValue is not null ||
-            m.MovementId is not null || m.MotionMode is not null || m.ReferenceDocumentPath is not null || m.ReferenceVersion is not null).ToList();
+        // The six-field hash authenticates the signed JSON. Direct edits on old notes
+        // could copy individual observations from that JSON into the new columns.
+        var actual = note.ObjectiveMetrics.Select(ObjectiveMetricInputV2.FromMetric).ToList();
+        var withoutJsonEvidence = actual.Count == 0
+            ? HashVerificationStatus.Verified
+            : HashVerificationStatus.HistoricalMetadataUnverified;
         JsonNode? root;
         try { root = JsonNode.Parse(note.ContentJson, new JsonNodeOptions { PropertyNameCaseInsensitive = true }); }
-        catch (JsonException) { return rowsWithMetadata.Count == 0; }
+        catch (JsonException) { return withoutJsonEvidence; }
         try
         {
             if (root is not JsonObject || root["objective"] is not JsonObject objective)
-                return rowsWithMetadata.Count == 0;
+                return withoutJsonEvidence;
             var hasVersion = objective.TryGetPropertyValue("measurementSchemaVersion", out var version);
-            if (!hasVersion && rowsWithMetadata.Count == 0) return true;
-            if ((version is not null && version.Deserialize<int>(JsonOptions) != 1) || objective["metrics"] is not JsonArray rows)
-                return false;
+            if (objective["metrics"] is not JsonArray rows)
+                return hasVersion ? HashVerificationStatus.HistoricalMetadataUnverified : withoutJsonEvidence;
             var recorded = rows.Deserialize<List<ObjectiveMetricInputV2>>(JsonOptions)!;
-            if (recorded.Any(m => m is null)) return false;
+            if (recorded.Any(m => m is null)) return HashVerificationStatus.HistoricalMetadataUnverified;
             if (!hasVersion)
             {
-                // Direct edits to pre-migration notes copied metadata only for the edited row.
-                // Each populated row needs its own matching observation in the signed JSON.
-                var evidence = recorded.Where(m => m.MovementId is null && m.MotionMode is null).ToLookup(Snapshot);
-                return rowsWithMetadata.Select(ObjectiveMetricInputV2.FromMetric).GroupBy(Snapshot)
-                    .All(group => group.Count() <= evidence[group.Key].Count());
+                // JSON-only observations have no corresponding typed row. For rows
+                // that do correspond, check both directions, including multiplicity.
+                var typedKeys = actual.Select(LegacyKey).ToHashSet();
+                var evidence = recorded.Where(m => typedKeys.Contains(LegacyKey(m)));
+                var supported = actual.All(m => m.MovementId is null && m.MotionMode is null)
+                    && SameRows(actual, evidence);
+                return supported ? HashVerificationStatus.Verified : HashVerificationStatus.HistoricalMetadataUnverified;
             }
-            // Reproduce the typed-row filter used by that writer, including blank dimensioned cells.
+
+            if (version is not null && version.Deserialize<int>(JsonOptions) != 1)
+                return HashVerificationStatus.HistoricalMetadataUnverified;
             var expected = recorded.Where(m => !string.IsNullOrWhiteSpace(m.Value) || m.MotionMode.HasValue || m.MovementId is not null);
-            var actual = note.ObjectiveMetrics.Select(ObjectiveMetricInputV2.FromMetric);
-            return expected.Select(Snapshot).Order(StringComparer.Ordinal).SequenceEqual(actual.Select(Snapshot).Order(StringComparer.Ordinal));
+            if (SameRows(actual, expected)) return HashVerificationStatus.Verified;
+            return version is null ? HashVerificationStatus.HistoricalMetadataUnverified : HashVerificationStatus.Altered;
         }
-        catch (Exception ex) when (ex is JsonException or ArgumentException) { return false; }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            return HashVerificationStatus.HistoricalMetadataUnverified;
+        }
+
+        static (BodyPart, MetricType, string, string?, string?, bool) LegacyKey(ObjectiveMetricInputV2 row) =>
+            (row.BodyPart, row.MetricType, NormalizeString(row.Value), row.Side is null ? null : NormalizeString(row.Side),
+                row.Unit is null ? null : NormalizeString(row.Unit), row.IsWithinNormalLimits);
+
+        static bool SameRows(IEnumerable<ObjectiveMetricInputV2> left, IEnumerable<ObjectiveMetricInputV2> right) =>
+            left.Select(Snapshot).Order(StringComparer.Ordinal).SequenceEqual(right.Select(Snapshot).Order(StringComparer.Ordinal));
 
         static string Snapshot(ObjectiveMetricInputV2 row) => JsonSerializer.Serialize(row, JsonOptions);
     }

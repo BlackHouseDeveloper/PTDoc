@@ -1,3 +1,4 @@
+using PTDoc.Application.Compliance;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.Compliance;
 using Xunit;
@@ -103,14 +104,17 @@ public sealed class HashServiceTests
             metric.MotionMode = RomMotionMode.Active;
         }
         note.ObjectiveMetrics.Add(metric);
-        Assert.True(_hashService.VerifyHash(note, signedHash));
+        // The oldest fixture signs the six typed fields but has no JSON observation
+        // that could corroborate the later columns, even when all seven are null.
+        var expected = fixture == "pre-migration" ? HashVerificationStatus.HistoricalMetadataUnverified : HashVerificationStatus.Verified;
+        Assert.Equal(expected, _hashService.VerifyHash(note, signedHash));
         metric.MotionMode = RomMotionMode.Passive;
-        Assert.False(_hashService.VerifyHash(note, signedHash));
+        Assert.NotEqual(HashVerificationStatus.Verified, _hashService.VerifyHash(note, signedHash));
         if (fixture != "pre-migration")
         {
             metric.Name = metric.MovementId = null;
             metric.MotionMode = null;
-            Assert.False(_hashService.VerifyHash(note, signedHash));
+            Assert.NotEqual(HashVerificationStatus.Verified, _hashService.VerifyHash(note, signedHash));
         }
     }
 
@@ -124,13 +128,35 @@ public sealed class HashServiceTests
         note.ObjectiveMetrics.Add(edited);
         note.ObjectiveMetrics.Add(untouched);
 
-        Assert.True(_hashService.VerifyHash(note, signedHash));
+        Assert.Equal(HashVerificationStatus.HistoricalMetadataUnverified, _hashService.VerifyHash(note, signedHash));
+        untouched.Name = "Extension";
+        Assert.Equal(HashVerificationStatus.Verified, _hashService.VerifyHash(note, signedHash));
         edited.PreviousValue = "41";
-        Assert.False(_hashService.VerifyHash(note, signedHash));
+        Assert.NotEqual(HashVerificationStatus.Verified, _hashService.VerifyHash(note, signedHash));
         edited.PreviousValue = "40";
         untouched.Name = edited.Name;
         untouched.PreviousValue = edited.PreviousValue;
-        Assert.False(_hashService.VerifyHash(note, signedHash));
+        Assert.NotEqual(HashVerificationStatus.Verified, _hashService.VerifyHash(note, signedHash));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VerifyHash_AbsentMarkerCannotAuthenticateErasedDirectEdit(bool keepSecondName)
+    {
+        const string signedHash = "3C33C3497AE2E5530465511CFF56FD2E3A7346AEB1F02E5A1F6B5F80DCFC74F2";
+        var note = CreateNote(contentJson: """{"schemaVersion":2,"objective":{"metrics":[{"bodyPart":0,"metricType":0,"value":"44","name":"Flexion","previousValue":"40"},{"bodyPart":0,"metricType":0,"value":"44","name":"Extension"}]}}""");
+        var first = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Flexion", PreviousValue = "40" };
+        var second = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Extension" };
+        note.ObjectiveMetrics.Add(first);
+        note.ObjectiveMetrics.Add(second);
+        Assert.Equal(HashVerificationStatus.Verified, _hashService.VerifyHash(note, signedHash));
+
+        first.Name = first.PreviousValue = null;
+        if (!keepSecondName) second.Name = null;
+        Assert.Equal(HashVerificationStatus.HistoricalMetadataUnverified, _hashService.VerifyHash(note, signedHash));
+        first.Value = "45";
+        Assert.Equal(HashVerificationStatus.Altered, _hashService.VerifyHash(note, signedHash));
     }
 
     [Theory]
@@ -144,7 +170,7 @@ public sealed class HashServiceTests
         var second = new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44", Name = "Extension" };
         note.ObjectiveMetrics.Add(first);
         note.ObjectiveMetrics.Add(second);
-        Assert.True(_hashService.VerifyHash(note, signedHash));
+        Assert.Equal(HashVerificationStatus.Verified, _hashService.VerifyHash(note, signedHash));
 
         second.Name = null;
         if (!retainFirstRowMetadata)
@@ -153,7 +179,7 @@ public sealed class HashServiceTests
             first.PreviousValue = null;
         }
         // These are also the observable states of a never-backfilled or partially backfilled note.
-        Assert.False(_hashService.VerifyHash(note, signedHash));
+        Assert.Equal(HashVerificationStatus.HistoricalMetadataUnverified, _hashService.VerifyHash(note, signedHash));
     }
 
     [Fact]

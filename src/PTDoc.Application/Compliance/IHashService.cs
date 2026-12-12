@@ -13,5 +13,12 @@ public interface IHashService
     string GenerateHash(ClinicalNote note);
 
     /// <summary>Verify current or historical signature evidence against the persisted note.</summary>
-    bool VerifyHash(ClinicalNote note, string expectedHash);
+    HashVerificationStatus VerifyHash(ClinicalNote note, string expectedHash);
+}
+
+public enum HashVerificationStatus
+{
+    Altered,
+    Verified,
+    HistoricalMetadataUnverified
 }

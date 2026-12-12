@@ -9,11 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed - Plan 21 range of motion
 
+- SOAP review and discharge summaries distinguish ROM readings by region, movement, side, mode and unit. Assessment generation uses current measurements from the selected region.
+- Signature verification reports when a historical digest matches but the signed record cannot confirm the stored measurement metadata. This includes partially or wholly missing metadata on legacy notes.
+
 - Direct measurement edits on mixed-storage drafts preserve previously relational-only observations in the workspace snapshot. Ambiguous copies return a conflict before any measurement is saved.
 
 - PDF exports include stored range-of-motion observations when an unversioned note has only other measurement types in its JSON. Versioned notes retain their recorded ROM selection, including an empty selection.
 
-- New note signatures cover all seven typed measurement fields. An older signature still verifies after a pre-signing direct edit copied metadata into one measurement, provided the signed JSON supports each populated row. Daily reads, saves and typed storage retain within-normal-limits observations with an empty value and their recorded references. Objective inputs keep focus and row identity when autosave applies saved measurements, special tests and exercises. [Current verification results](client-review/plan-21.md#current-verification-handoff)
+- New note signatures cover all seven typed measurement fields. Daily reads, saves and typed storage retain within-normal-limits observations with an empty value and their recorded references. Objective inputs keep focus and row identity when autosave applies saved measurements, special tests and exercises. [Current verification results](client-review/plan-21.md#current-verification-handoff)
 - Reject incomplete versioned measurement lists on workspace and Daily saves. Direct edits enforce canonical ROM sides and preserve recorded metadata on uniquely identifiable pre-migration observations.
 - Restore unambiguous non-ROM comparisons from older measurements. Queued MMT, special-test and exercise edits follow their original editor row across renders.
 - Record knee and other paired movements independently by side and active/passive mode. Spine measurements remain unsided. The editor shows the catalog reference and its source separately from previous and current measurements.

@@ -221,36 +221,23 @@ public class SignatureService : ISignatureService
 
         var latestSignature = await GetLatestSignatureAsync(noteId, ct);
 
-        // Fall back to the legacy SignatureHash field when no Signature rows exist yet
-        // (e.g. notes signed before the Signatures table was introduced).
-        if (latestSignature is null)
+        var hash = latestSignature is null ? note.SignatureHash : latestSignature.SignatureHash;
+        if (string.IsNullOrWhiteSpace(hash))
         {
-            if (!string.IsNullOrWhiteSpace(note.SignatureHash))
-            {
-                var isValidLegacy = _hashService.VerifyHash(note, note.SignatureHash);
-                return new SignatureVerificationResult
-                {
-                    Exists = true,
-                    IsValid = isValidLegacy,
-                    Message = isValidLegacy ? "Verified (legacy)" : "Document has been altered"
-                };
-            }
-
-            return new SignatureVerificationResult
-            {
-                Exists = true,
-                IsValid = false,
-                Message = "No signature found"
-            };
+            return new SignatureVerificationResult { Exists = true, IsValid = false, Message = "No signature found" };
         }
 
-        var isValid = _hashService.VerifyHash(note, latestSignature.SignatureHash);
-
+        var status = _hashService.VerifyHash(note, hash);
         return new SignatureVerificationResult
         {
             Exists = true,
-            IsValid = isValid,
-            Message = isValid ? "Verified" : "Document has been altered"
+            IsValid = status == HashVerificationStatus.Verified,
+            Message = status switch
+            {
+                HashVerificationStatus.Verified => latestSignature is null ? "Verified (legacy)" : "Verified",
+                HashVerificationStatus.HistoricalMetadataUnverified => "Historical signature matches, but typed measurement metadata cannot be verified.",
+                _ => "Document has been altered"
+            }
         };
     }
 

@@ -10,6 +10,61 @@
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
 - Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
 
+## Review of published head b0233531
+
+Local HEAD, the tracking branch and PR #177 matched `b0233531da9995c5e9d6c942dc71c3c85db575e3` on December 11. All 15 GitHub checks passed for that commit. On December 12 the developer confirmed that the Release build, focused tests, CoreCi, Compliance and formatting passed for all three subsequent fixes below.
+
+GitHub returned 23 threads, 43 inline comments including replies, 26 reviews and zero conversation comments. Twenty threads were resolved, three open and twelve had outdated line locations. Pagination was exhausted and no comments were minimized. The six review summaries repeat inline issues. The latest session contains two stored findings. The AI finding repeats an inline comment. The SOAP/discharge finding appears only in the session. The earlier sessions include the withdrawn/reposted note-read finding, separate Daily read/write and typed-storage WNL reports, and the mixed-storage PUT/DELETE report. These are duplicates of their respective published findings. No separate *Previously missed* section appeared in the review bodies. The three excluded generated designers were file exclusions. [Latest review](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#pullrequestreview-6307823301) · [Stored findings](https://github.com/BlackHouseDeveloper/PTDoc/sessions/b49be129-b3bc-4b38-87aa-509fec8e85ee)
+
+| Finding | Classification at published head | Current evidence and disposition |
+| --- | --- | --- |
+| [Absent schema marker and erased metadata](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4894889376) | Valid | The old digest still matched after clearing name and previous value. The verifier accepted an empty or partial subset of recorded metadata. It now compares the counts and contents of signed and stored observations sharing the original six fields. A matching old digest with unsupported metadata yields an explicit unverified result through both signature lookup paths. This also applies to relational-only historical measurements with no signed JSON counterpart. The message confirms the original digest. Fixed-digest regressions cover partial and complete erasure, duplicate evidence, and a changed original value. |
+| [Assessment AI region and dimensions](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4894889431) | Valid | The page assigned the selected region to all live rows and also appended the last saved snapshot. The AI service trusts that region for filtering. The page now filters the fully hydrated editor rows by their own region and includes recorded ROM dimensions. A rendered assessment case uses two knee cells with equal readings, a cervical cell, and a stale saved value. |
+| [SOAP review and discharge summaries](https://github.com/BlackHouseDeveloper/PTDoc/sessions/b49be129-b3bc-4b38-87aa-509fec8e85ee) | Valid, session only | Both consumers rendered multiple cells with the same movement name. Both now show the recorded region, movement, side, mode and unit. A component regression pairs each label with its current value on both surfaces and its prior value on the discharge card. It also covers an unsided cervical observation with no recorded mode. |
+| [Historical null-marker signature](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4889271441) | Ambiguous remedy for a confirmed false rejection | A metadata-only generic save and a workspace backfill can produce identical signed JSON and six-field digests. Subsequent partial or complete erasure is indistinguishable from never-populated columns. The verification endpoint now reports that historical metadata cannot be verified. A positive attestation still requires independent authenticated evidence identifying the writer or the original typed fields. Leave this thread open. |
+
+The other twenty unique findings are outdated at this head. The tables for the preceding passes below give each original thread link and its evidence. The following checks establish their disposition in the current code.
+
+| Findings | Evidence in this revision |
+| --- | --- |
+| PostgreSQL drops in Up, SQL Server drops in Up, duplicate SQL Server template index (3) | Each provider’s dimension migration adds seven columns in Up and drops them in Down. SQL Server creates no index in that migration. `ObjectiveMetricMigrationTests` inspects the operations. |
+| Metadata-only save, incomplete note/chart reads (2) | `ObjectiveMetricEndpoints` updates JSON with typed edits. The note, chart, CRUD and write projections use `ObjectiveMetricResponse.FromMetric`. `DirectMetricWritesAndMetadataOnlySavesAgreeAcrossAllNoteReads` crosses those endpoints. |
+| Daily blank cells, WNL-only observations (2) | Both Daily mappings retain dimensioned blanks and recognize WNL independently of a numeric value. `ObjectiveMetricPersistence.ReplaceAsync` uses the same recorded-data rule. Daily round-trip tests inspect both JSON and typed data. |
+| Duplicate ROM key without ID, prior value missing on save, broad history query, unnamed non-ROM history (4) | The dimension validator falls back to movement name. `FillComparisonsAsync` projects just the required fields for the same clinic, patient, regions and earlier dates. It enriches only missing values and permits unnamed non-ROM fallback only for unambiguous matches. Dimension, signed-load, six-cell and non-ROM regression cases cover these rules. |
+| Workspace list omission, raw Daily list conversion (2) | Workspace binding tracks list presence. Daily validates the raw JSON before mapping. Omitted-list, explicit-clear and malformed-mode tests exercise both write paths. |
+| PUT side casing, legacy row matching, mixed-storage mutations (3) | PUT applies the shared validator. Direct edits reconcile the pre-edit snapshot for unversioned notes and reject ambiguity. `RomMetricEndpointTests` covers side casing, unique/ambiguous legacy rows, POST/PUT/DELETE with a later workspace save, and versioned empty lists. |
+| Queued callbacks, editor IDs after save (2) | Objective handlers resolve the currently rendered row by ID. Save acknowledgement restores IDs of emitted measurements, tests and exercises. `ObjectiveTab_QueuedCallbacksEditCurrentRowsAndIgnoreRemovedRows` and `SaveDraftAsync_RestoresAllKeyedObjectiveRowsAfterFilteringAndNormalization` exercise both boundaries. |
+| Seven fields omitted from new signatures (1) | The current hash writes all seven fields, and signing and verification load the metrics. `VerifySignature_DetectsChangeToEachTypedClinicalField` changes each field independently. The historical six-field issues above concern older signatures. |
+| Mixed-storage PDF reads (1) | The export reader and hierarchy builder both use `HasAuthoritativeRom`. `RomExport_SelectsStoredRomOnlyForLegacyObjectivesWithoutJsonRom` covers stored ROM and authoritative versioned selections. |
+
+The absent-marker and assessment AI threads are eligible for reply and resolution once the fixes are published. The SOAP/discharge finding has no inline thread. The historical null-marker thread stays open.
+
+### Verification for this review pass
+
+Run in the existing branch checkout. The first two exports supply ephemeral test-host secrets, as in Core CI.
+
+```bash
+(
+  set -e
+  cd /Users/calvinccarter/Projects/PTDoc
+  export Jwt__SigningKey="$(openssl rand -hex 32)"
+  export IntakeInvite__SigningKey="$(openssl rand -hex 32)"
+  tests=tests/PTDoc.Tests/PTDoc.Tests.csproj
+  dotnet restore "$tests"
+  dotnet build "$tests" --no-restore -c Release
+  dotnet test "$tests" --no-build -c Release --verbosity normal \
+    --filter 'FullyQualifiedName~HashServiceTests|FullyQualifiedName~SignatureServiceTests|FullyQualifiedName~AssessmentInputs_UseCurrentMeasurementsForSelectedRegion|FullyQualifiedName~SoapReviewPageTests|FullyQualifiedName~DischargeDocumentationComponentsTests' \
+    -- xUnit.ParallelizeTestCollections=false
+  for category in CoreCi Compliance; do
+    dotnet test "$tests" --no-build -c Release --verbosity normal --filter "Category=$category" -- xUnit.ParallelizeTestCollections=false
+  done
+  for owner in Core Application Infrastructure Api UI; do
+    dotnet format "src/PTDoc.$owner/PTDoc.$owner.csproj" --verify-no-changes --verbosity diagnostic
+  done
+  dotnet format "$tests" --verify-no-changes --verbosity diagnostic
+)
+```
+
 ## Review of published head ca5fffca
 
 The developer confirmed that the Release build, focused tests, CoreCi and owning-project formatting passed for the mixed-storage mutation fix.

@@ -971,6 +971,33 @@ public sealed class SignatureServiceTests : IDisposable
         Assert.Equal(signedJson, (await _context.ClinicalNotes.SingleAsync(n => n.Id == note.Id)).ContentJson);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VerifySignature_ReportsUnverifiableHistoricalMeasurementMetadata(bool useSignatureTable)
+    {
+        // Original six-field digest of the signed document with two Knee observations.
+        const string digest = "3C33C3497AE2E5530465511CFF56FD2E3A7346AEB1F02E5A1F6B5F80DCFC74F2";
+        var note = await CreateNoteAsync(Guid.Parse("00000000-0000-0000-0000-000000000111"), NoteType.Daily,
+            """{"schemaVersion":2,"objective":{"metrics":[{"bodyPart":0,"metricType":0,"value":"44","name":"Flexion","previousValue":"40"},{"bodyPart":0,"metricType":0,"value":"44","name":"Extension"}]}}""",
+            """[{"code":"97110","units":2}]""", new DateTime(2026, 4, 3, 9, 0, 0, DateTimeKind.Utc));
+        note.TherapistNpi = "1234567890";
+        note.TotalTreatmentMinutes = 38;
+        note.NoteStatus = NoteStatus.Signed;
+        _context.ObjectiveMetrics.AddRange(
+            new ObjectiveMetric { NoteId = note.Id, BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44" },
+            new ObjectiveMetric { NoteId = note.Id, BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Value = "44" });
+        if (useSignatureTable) _context.Signatures.Add(new Signature { NoteId = note.Id, SignatureHash = digest });
+        else note.SignatureHash = digest;
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+
+        var verification = await _signatureService.VerifySignatureAsync(note.Id);
+        Assert.True(verification.Exists);
+        Assert.False(verification.IsValid);
+        Assert.Contains("metadata cannot be verified", verification.Message);
+    }
+
     [Fact]
     public async Task VerifySignature_NoSignature_ReturnsInvalid()
     {
