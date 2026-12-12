@@ -10,6 +10,18 @@
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
 - Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
 
+## Mac Catalyst verification
+
+On December 12, 2026, the developer confirmed these results in the signed Mac Catalyst app for PR #177 at `6edbccec`.
+
+| Check | Observed result |
+| --- | --- |
+| Save and reopen | All six ROM rows retained their expected previous and current values. The four knee flexion rows remained distinct by side and active/passive mode. Both cervical flexion rows remained unsided. |
+| Online sync | Selecting **Sync Now** displayed “Sync completed.” |
+| Signed note | The signed note remained read-only. |
+
+**Pending:** Offline replay of a ROM edit made while disconnected still needs a separate reconnect test.
+
 ## Review of published head b34c5c00
 
 On December 12, local HEAD, the tracking branch and PR #177 matched `b34c5c00aa2b82f613c73ce70b263b29cc895319`. All 15 GitHub checks passed for that revision. The developer subsequently confirmed that the Release build, focused tests, CoreCi and formatting passed locally for both fixes below.
