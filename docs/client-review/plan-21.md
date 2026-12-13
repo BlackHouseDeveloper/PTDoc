@@ -10,6 +10,18 @@
 - [Authoritative plan brief](https://github.com/BlackHouseDeveloper/PTDoc/blob/codex/plan-01-session-verification/docs/client-review/source/implementation-plan.md#pr-21)
 - Historical implementation base: `6276027251609df64ffbbfa883f66e2d83dd57e4` (2026-10-26); this supersedes the source plan’s earlier repository snapshot.
 
+## Review of published head 1faea3b6
+
+The December 12 review covered 26 threads, 50 inline comments including replies, 33 review submissions and no PR conversation comments. Two threads were open, 16 had outdated line locations and no inline comments were minimized. The nine review summaries contain no separate *Previously missed* section. The ninth session stored two findings. Its measurement POST report duplicates the new inline thread. Its exercise editor report appears only in the session. [Review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#pullrequestreview-6314362842) · [Ninth review session](https://github.com/BlackHouseDeveloper/PTDoc/sessions/3fa4c5a0-58bb-417e-a6d6-b6ea0954368d)
+
+| Finding | Classification and evidence |
+| --- | --- |
+| [Metric POST accepts an overlong unit](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4899690358) | Valid. POST checked for a value but skipped the shared field limits before updating the note. The fix validates the trimmed measurement before updating either representation. The endpoint regression checks rejection at 51 characters, preservation of the existing JSON and row, and a successful workspace save at the 50-character limit. |
+| Exercise editor ID lost after whitespace normalization | Valid, session only. The client compared the submitted text with the server’s normalized response. The fix normalizes the submitted copies for ID matching after the response arrives. The save-response regression covers multiline notes, repeated spaces in dosage and assistance, tab-separated cueing, reordered rows and two rows that become identical. |
+| [Historical null-marker signature](https://github.com/BlackHouseDeveloper/PTDoc/pull/177#discussion_r4889271441) | Ambiguous remedy. The original six-field digest cannot distinguish never-populated typed metadata from later erasure. Fixed-digest regressions cover both partial and complete absence. Positive verification requires independent authenticated evidence. Clinical/compliance acceptance of the unverified result is pending. |
+
+The 25 previously addressed code findings remain outdated. The only published change since the preceding code review was Mac Catalyst evidence. The tables below record each earlier finding, including the session-only SOAP/discharge dimension labels and duplicates. Mac Catalyst online save/reopen, sync completion and signed read-only behavior passed. Disconnected replay remains pending. All 15 GitHub checks passed for `1faea3b6`. On December 13, the developer confirmed that the Release build, focused tests, CoreCi and formatting passed for both fixes.
+
 ## Mac Catalyst verification
 
 On December 12, 2026, the developer confirmed these results in the signed Mac Catalyst app for PR #177 at `6edbccec`.

@@ -103,6 +103,49 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
     }
 
     [Fact]
+    public async Task PostMetric_EnforcesUnitLimitBeforeChangingTheNote()
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (patient, note, metric) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { MeasurementSchemaVersion = 1, Metrics = [new() { MetricType = MetricType.ROM, Value = "42" }] }
+        });
+        var path = $"/api/v1/notes/{note.Id}/objective-metrics";
+        var request = new CreateObjectiveMetricRequest
+        {
+            BodyPart = BodyPart.Cervical,
+            MetricType = MetricType.ROM,
+            Value = "35",
+            Unit = new string('u', 51)
+        };
+        using var rejected = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        var problem = await rejected.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Contains("50-character limit", problem!["errors"]!["measurement"]![0]!.GetValue<string>());
+        var unchanged = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(note.ContentJson, unchanged.ContentJson);
+        Assert.Equal(metric.Id, Assert.Single(unchanged.ObjectiveMetrics).Id);
+
+        request.Unit = new string('u', 50);
+        using var accepted = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.Created, accepted.StatusCode);
+        var updated = await ReadStoredNoteAsync(note.Id);
+        var payload = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(updated.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(request.Unit, Assert.Single(payload.Objective.Metrics, row => row.BodyPart == BodyPart.Cervical).Unit);
+        using var saved = await client.PostAsJsonAsync("/api/v2/notes/workspace/", new NoteWorkspaceV2SaveRequest
+        {
+            PatientId = patient.Id,
+            NoteId = note.Id,
+            NoteType = note.NoteType,
+            DateOfService = note.DateOfService,
+            Payload = payload
+        });
+        saved.EnsureSuccessStatusCode();
+        var stored = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(request.Unit, Assert.Single(stored.ObjectiveMetrics, row => row.BodyPart == BodyPart.Cervical).Unit);
+    }
+
+    [Fact]
     public async Task WorkspacePost_RequiresExplicitListBeforeClearingStoredRows()
     {
         using var client = factory.CreateClientWithRole(Roles.PT);

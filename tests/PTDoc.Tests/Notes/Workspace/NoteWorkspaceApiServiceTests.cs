@@ -76,7 +76,16 @@ public sealed class NoteWorkspaceApiServiceTests
             [
                 new(),
                 new() { SuggestedExercise = "Exercise", Notes = "First" },
-                new() { SuggestedExercise = "Exercise", Notes = "Second" },
+                new() { SuggestedExercise = "Repeat", Notes = "Start\nslow" },
+                new() { SuggestedExercise = "Repeat", Notes = "Start slow" },
+                new()
+                {
+                    SuggestedExercise = "Exercise",
+                    Notes = "Second\nset",
+                    SetsRepsDuration = "10  reps",
+                    AssistanceLevel = "Min  Assist",
+                    Cueing = "Verbal\tcueing"
+                },
                 new() { SourceItemId = "catalog-row", SuggestedExercise = "Former name" }
             ]
         };
@@ -90,9 +99,16 @@ public sealed class NoteWorkspaceApiServiceTests
             saved.Objective.Metrics[1].PreviousValue = "3/5";
             Assert.Equal(3, saved.Objective.SpecialTests.Count);
             saved.Objective.SpecialTests.Reverse();
-            Assert.Equal(3, saved.Objective.ExerciseRows.Count);
+            Assert.Equal(5, saved.Objective.ExerciseRows.Count);
             saved.Objective.ExerciseRows.Reverse();
             saved.Objective.ExerciseRows[0].SuggestedExercise = "Current catalog name";
+            var normalized = saved.Objective.ExerciseRows[1];
+            normalized.Notes = "Second set";
+            normalized.SetsRepsDuration = "10 reps";
+            normalized.AssistanceLevel = "Min Assist";
+            normalized.Cueing = "Verbal cueing";
+            foreach (var row in saved.Objective.ExerciseRows.Where(row => row.SuggestedExercise == "Repeat"))
+                row.Notes = "Start slow";
             return StubHttpMessageHandler.JsonResponse(JsonSerializer.Serialize(new NoteWorkspaceV2SaveResponse
             {
                 Workspace = new() { NoteId = Guid.NewGuid(), Payload = saved }
@@ -112,7 +128,9 @@ public sealed class NoteWorkspaceApiServiceTests
         // Identical special-test snapshots keep occurrence order.
         Assert.Equal(new[] { objective.SpecialTests[2].EditorRowId, objective.SpecialTests[3].EditorRowId, objective.SpecialTests[1].EditorRowId },
             returned.SpecialTests.Select(r => r.EditorRowId));
-        Assert.Equal(objective.ExerciseRows.Skip(1).Reverse().Select(r => r.EditorRowId), returned.ExerciseRows.Select(r => r.EditorRowId));
+        // The two "Repeat" rows are identical after normalization and retain submission order.
+        Assert.Equal(new[] { 5, 4, 2, 3, 1 }.Select(index => objective.ExerciseRows[index].EditorRowId),
+            returned.ExerciseRows.Select(row => row.EditorRowId));
     }
 
     [Fact]

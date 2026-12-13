@@ -111,6 +111,10 @@ public static class ObjectiveMetricEndpoints
             LastModifiedUtc = DateTime.UtcNow
         };
 
+        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)]);
+        if (errors.Count > 0)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
+
         var jsonError = await UpdateMeasurementJsonAsync(db, note, null, metric, cancellationToken);
         if (jsonError is not null) return jsonError;
         db.ObjectiveMetrics.Add(metric);

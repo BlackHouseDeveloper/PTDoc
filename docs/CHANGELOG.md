@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed - Plan 21 range of motion
 
+- Direct measurement creation validates field limits before changing the note. Exercise rows keep their editor IDs when a workspace save normalizes whitespace in notes, dosage, assistance or cueing.
 - Mac Catalyst verification passed for saving and reopening six ROM rows, completing an online sync, and viewing a signed note read-only. Offline replay remains pending. [Plan 21 evidence](client-review/plan-21.md#mac-catalyst-verification)
 - SOAP review and discharge summaries show “Within normal limits” when recorded, including observations without a numeric value. Legacy non-ROM measurements stored with region `Other` use the editor’s primary region for draft saves and assessment inputs. ROM retains its recorded region.
 - SOAP review and discharge summaries distinguish ROM readings by region, movement, side, mode and unit. Assessment generation uses current measurements from the selected region.

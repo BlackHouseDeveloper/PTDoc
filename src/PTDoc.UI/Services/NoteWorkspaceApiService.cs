@@ -282,6 +282,18 @@ public sealed class NoteWorkspaceApiService(
                 row.MetricType == MetricType.ROM && row.MotionMode is null ? row.PreviousValue : null));
         RestoreEditorIds(sent.SpecialTests, received.SpecialTests, savedPayload.Objective.SpecialTests, editorIds,
             row => (row.Name, row.Side, row.Result, row.Notes));
+        // Match the submitted copies in the same form the server returned, including
+        // occurrence order when two rows differ only by whitespace.
+        foreach (var row in sent.ExerciseRows)
+        {
+            row.Notes = NormalizeExerciseText(row.Notes);
+            row.Category = NormalizeExerciseText(row.Category);
+            row.SetsRepsDuration = NormalizeExerciseText(row.SetsRepsDuration);
+            row.AssistanceLevel = NormalizeExerciseText(row.AssistanceLevel);
+            row.Cueing = NormalizeExerciseText(row.Cueing);
+            if (row.Prescription is not null)
+                row.Prescription.Frequency = NormalizeExerciseText(row.Prescription.Frequency);
+        }
         RestoreEditorIds(sent.ExerciseRows, received.ExerciseRows, savedPayload.Objective.ExerciseRows, editorIds, row =>
             (row.SourceItemId?.ToUpperInvariant(), row.SourceItemId is null ? row.SuggestedExercise : null,
                 row.SourceItemId is null ? row.ActualExercisePerformed : null, row.Notes, row.SetsRepsDuration,
@@ -306,6 +318,9 @@ public sealed class NoteWorkspaceApiService(
             Payload = savedPayload
         };
     }
+
+    private static string? NormalizeExerciseText(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static void RestoreEditorIds<TRow, TEditor, TKey>(List<TRow> sent, List<TRow> received, List<TEditor> editors,
         Dictionary<object, Guid> ids, Func<TRow, TKey> clinicalKey)
