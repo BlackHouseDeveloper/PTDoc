@@ -3120,12 +3120,9 @@ else
 
         foreach (var metric in _note.Objective.Metrics)
         {
-            AddAiInput(inputs, $"Objective metric - {metric.MetricType}", FormatObjectiveMetric(metric), selectedBodyPart);
-        }
-
-        foreach (var metric in _note.StructuredWorkspacePayload?.Objective.Metrics ?? Enumerable.Empty<ObjectiveMetricInputV2>())
-        {
-            var bodyPart = metric.BodyPart == BodyPart.Other ? selectedBodyPart : GetBodyPartDisplayLabel(metric.BodyPart);
+            var bodyPart = string.IsNullOrWhiteSpace(metric.BodyPart) && metric.MetricType != MetricType.ROM
+                ? selectedBodyPart
+                : metric.BodyPart;
             if (!ShouldIncludeAiInputForSelectedBodyPart(bodyPart, selectedBodyPart))
             {
                 continue;
@@ -3227,22 +3224,7 @@ else
     private static string FormatObjectiveMetric(ObjectiveMetricRowEntry metric)
     {
         var parts = new List<string>();
-        AddPart(parts, metric.Name);
-        AddPart(parts, metric.Value);
-        if (metric.IsWithinNormalLimits)
-        {
-            AddPart(parts, "within normal limits");
-        }
-
-        AddPart(parts, metric.PreviousValue is null ? null : $"previous {metric.PreviousValue}");
-        AddPart(parts, metric.NormValue is null ? null : $"norm {metric.NormValue}");
-        return string.Join("; ", parts);
-    }
-
-    private static string FormatObjectiveMetric(ObjectiveMetricInputV2 metric)
-    {
-        var parts = new List<string>();
-        AddPart(parts, metric.Name);
+        AddPart(parts, metric.GetMeasurementLabel());
         AddPart(parts, metric.Value);
         if (metric.IsWithinNormalLimits)
         {

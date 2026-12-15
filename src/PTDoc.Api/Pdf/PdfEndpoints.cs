@@ -9,6 +9,7 @@ using PTDoc.Application.Pdf;
 using PTDoc.Application.Services;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.Data;
+using PTDoc.Infrastructure.Notes.Workspace;
 using PTDoc.Infrastructure.Services;
 using System;
 using System.Collections.Generic;
@@ -134,6 +135,7 @@ public static class PdfEndpoints
 
         var noteData = new NoteExportDto
         {
+            StoredRomMetrics = await ObjectiveMetricPersistence.ReadLegacyRomForExportAsync(dbContext, note.Id, note.ContentJson),
             NoteId = note.Id,
             IsAddendum = note.IsAddendum,
             ParentNoteId = note.ParentNoteId,

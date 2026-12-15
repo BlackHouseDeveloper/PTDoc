@@ -1053,18 +1053,7 @@ public static class PatientEndpoints
         ClinicId = n.ClinicId,
         CreatedUtc = n.CreatedUtc,
         LastModifiedUtc = n.LastModifiedUtc,
-        ObjectiveMetrics = n.ObjectiveMetrics.Select(m => new ObjectiveMetricResponse
-        {
-            Id = m.Id,
-            NoteId = m.NoteId,
-            BodyPart = m.BodyPart,
-            MetricType = m.MetricType,
-            Value = m.Value,
-            Side = m.Side,
-            Unit = m.Unit,
-            IsWNL = m.IsWNL,
-            LastModifiedUtc = m.LastModifiedUtc
-        }).ToList()
+        ObjectiveMetrics = n.ObjectiveMetrics.Select(ObjectiveMetricResponse.FromMetric).ToList()
     };
 }
 

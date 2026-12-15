@@ -1,7 +1,9 @@
 using Bunit;
 using Microsoft.AspNetCore.Components;
+using PTDoc.Core.Models;
 using PTDoc.UI.Components.Notes;
 using PTDoc.UI.Components.Notes.Models;
+using PTDoc.UI.Components.Notes.Workspace.DischargeNote;
 using Xunit;
 
 namespace PTDoc.Tests.UI.Notes;
@@ -9,6 +11,75 @@ namespace PTDoc.Tests.UI.Notes;
 [Trait("Category", "CoreCi")]
 public sealed class SoapReviewPageTests : TestContext
 {
+    [Theory]
+    [InlineData("", true, "Within normal limits")]
+    [InlineData("40", true, "40 (Within normal limits)")]
+    [InlineData("", false, "")]
+    public void ReviewAndDischarge_KeepRecordedWnlSeparateFromTheReference(string value, bool wnl, string expectedResult)
+    {
+        var objective = new ObjectiveVm
+        {
+            Metrics = [new() { Name = "Flexion", MetricType = MetricType.ROM, BodyPart = "Cervical", Value = value, IsWithinNormalLimits = wnl, NormValue = "recorded reference" }]
+        };
+        var review = RenderComponent<SoapReviewPage>(p => p.Add(c => c.Note, new SoapNoteVm { Objective = objective }));
+        var rom = Assert.Single(review.FindAll(".soap-review-page__field-value"), field => field.TextContent.Contains("Cervical Flexion"));
+        var expected = wnl ? $"{expectedResult} • Norm recorded reference" : "Norm recorded reference";
+        Assert.Equal($"Cervical Flexion: {expected}", rom.TextContent);
+
+        var outcomes = RenderComponent<FinalOutcomesSummaryCard>(p => p
+            .Add(c => c.Subjective, new SubjectiveVm()).Add(c => c.DischargeSubjective, new DischargeSubjectiveVm())
+            .Add(c => c.Objective, objective));
+        if (wnl)
+        {
+            var card = Assert.Single(outcomes.FindAll("article"));
+            Assert.Equal("Cervical Flexion", card.QuerySelector("h4")?.TextContent);
+            Assert.Equal(expectedResult, card.QuerySelector("p")?.TextContent);
+        }
+        else
+        {
+            Assert.Empty(outcomes.FindAll("article"));
+        }
+    }
+
+    [Fact]
+    public void ReviewAndDischarge_ShowTheDimensionsOfEachRomReading()
+    {
+        var objective = new ObjectiveVm();
+        foreach (var side in new[] { "Left", "Right" })
+        {
+            foreach (var mode in new[] { RomMotionMode.Active, RomMotionMode.Passive })
+            {
+                objective.Metrics.Add(new ObjectiveMetricRowEntry
+                {
+                    MetricType = MetricType.ROM,
+                    BodyPart = "Knee",
+                    Name = "Flexion",
+                    Side = side,
+                    MotionMode = mode,
+                    Unit = "degrees",
+                    Value = (90 + objective.Metrics.Count).ToString(),
+                    PreviousValue = "85"
+                });
+            }
+        }
+        objective.Metrics.Add(new ObjectiveMetricRowEntry { MetricType = MetricType.ROM, BodyPart = "Cervical", Name = "Flexion", Unit = "degrees", Value = "40" });
+
+        var review = RenderComponent<SoapReviewPage>(p => p.Add(c => c.Note, new SoapNoteVm { Objective = objective }));
+        var outcomes = RenderComponent<FinalOutcomesSummaryCard>(p => p
+            .Add(c => c.Subjective, new SubjectiveVm()).Add(c => c.DischargeSubjective, new DischargeSubjectiveVm())
+            .Add(c => c.Objective, objective));
+        var cards = outcomes.FindAll("article");
+        Assert.Equal(5, cards.Count);
+        foreach (var row in objective.Metrics)
+        {
+            var label = row.Side is null ? "Cervical Flexion (degrees)" : $"Knee Flexion {row.Side} {row.MotionMode} (degrees)";
+            Assert.Contains($"{label}: {row.Value}", review.Markup);
+            var card = Assert.Single(cards, card => card.QuerySelector("h4")?.TextContent == label);
+            Assert.Equal(row.Value, card.QuerySelector("p")?.TextContent);
+            if (row.PreviousValue is not null) Assert.Contains("Previous 85", card.TextContent);
+        }
+    }
+
     [Theory]
     [InlineData(null, "Unable to rise from chair")]
     [InlineData("difficulty-v1", "Difficulty with: rise from chair")]

@@ -311,14 +311,16 @@ public sealed class NoteWorkspaceV2Service(
             return new NoteWorkspaceV2SaveResponse { IsValid = false, Errors = progressErrors };
 
         var interventionErrors = NormalizeAndValidateInterventions(payload);
+        var proposedJson = JsonSerializer.Serialize(payload, SerializerOptions);
         try
         {
-            DailyQuestionnaireDefinition.ValidateJsonWrite(note?.ContentJson, JsonSerializer.Serialize(payload, SerializerOptions));
+            DailyQuestionnaireDefinition.ValidateJsonWrite(note?.ContentJson, proposedJson);
         }
         catch (InvalidOperationException ex)
         {
             interventionErrors.Add(ex.Message);
         }
+        interventionErrors.AddRange(ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, proposedJson));
         if (interventionErrors.Count > 0)
         {
             return new NoteWorkspaceV2SaveResponse
@@ -540,6 +542,7 @@ public sealed class NoteWorkspaceV2Service(
         note.NoteType = request.NoteType;
         note.IsReEvaluation = request.IsReEvaluation;
         note.DateOfService = request.DateOfService.Date;
+        await ObjectiveMetricPersistence.FillComparisonsAsync(db, note, payload.Objective.Metrics, cancellationToken);
         note.ContentJson = JsonSerializer.Serialize(payload, SerializerOptions);
         note.CptCodesJson = JsonSerializer.Serialize(cptEntries, SerializerOptions);
         note.TotalTreatmentMinutes = payload.DryNeedling is not null
@@ -555,7 +558,7 @@ public sealed class NoteWorkspaceV2Service(
             db.ClinicalNotes.Add(note);
         }
 
-        await SyncObjectiveMetricsAsync(note, payload, cancellationToken);
+        await ObjectiveMetricPersistence.ReplaceAsync(db, note, payload.Objective.Metrics, cancellationToken);
         if (!preserveDailyOutcomes)
             await SyncOutcomeMeasuresAsync(note, clinicId, currentUserId, payload, existingOutcomeResults);
         await SyncPatientGoalsAsync(note, clinicId, payload, cancellationToken);
@@ -1385,42 +1388,18 @@ public sealed class NoteWorkspaceV2Service(
             && (note.TotalTreatmentMinutes.GetValueOrDefault() != 0
                 || !string.Equals(note.CptCodesJson?.Trim(), "[]", StringComparison.Ordinal));
         payload.DailyTreatment ??= new WorkspaceDailyTreatmentV2();
-        var previousMetrics = await GetPreviousMetricMapAsync(note, cancellationToken);
 
-        // Keep workspace-authored metric rows (including in-progress rows that may not have a value yet)
-        // and enrich them with previous-value context from relational history.
-        if (payload.Objective.Metrics.Count > 0)
+        // JSON preserves deliberately blank/unfinished rows. Relational fallback has
+        // the same dimensions; never duplicate unknown legacy mode into active/passive.
+        if (payload.Objective.MeasurementSchemaVersion is null && payload.Objective.Metrics.Count == 0)
         {
-            payload.Objective.Metrics = payload.Objective.Metrics
-                .Select(metric => new ObjectiveMetricInputV2
-                {
-                    Name = metric.Name,
-                    BodyPart = metric.BodyPart,
-                    MetricType = metric.MetricType,
-                    Value = metric.Value,
-                    IsWithinNormalLimits = metric.IsWithinNormalLimits,
-                    NormValue = metric.NormValue,
-                    PreviousValue = previousMetrics.TryGetValue((metric.BodyPart, metric.MetricType), out var previousValue)
-                        ? previousValue
-                        : metric.PreviousValue
-                })
-                .ToList();
+            payload.Objective.Metrics = note.ObjectiveMetrics.Select(ObjectiveMetricInputV2.FromMetric).ToList();
         }
-        else
-        {
-            payload.Objective.Metrics = note.ObjectiveMetrics
-                .Select(metric => new ObjectiveMetricInputV2
-                {
-                    BodyPart = metric.BodyPart,
-                    MetricType = metric.MetricType,
-                    Value = metric.Value,
-                    IsWithinNormalLimits = metric.IsWNL,
-                    PreviousValue = previousMetrics.TryGetValue((metric.BodyPart, metric.MetricType), out var previousValue)
-                        ? previousValue
-                        : null
-                })
-                .ToList();
-        }
+        // Historical ROM comparisons are evidence from the saved note.
+        // Keep the existing draft preview for other measurement types.
+        if (!note.IsFinalized)
+            await ObjectiveMetricPersistence.FillComparisonsAsync(db, note,
+                payload.Objective.Metrics.Where(metric => metric.MetricType != MetricType.ROM), cancellationToken);
 
         var persistedOutcomeResults = await db.OutcomeMeasureResults
             .Where(result => result.NoteId == note.Id)
@@ -1660,33 +1639,6 @@ public sealed class NoteWorkspaceV2Service(
         JsonValueKind.False => true,
         _ => false
     };
-
-    private async Task SyncObjectiveMetricsAsync(
-        ClinicalNote note,
-        NoteWorkspaceV2Payload payload,
-        CancellationToken cancellationToken)
-    {
-        if (db.Entry(note).State == EntityState.Detached)
-        {
-            await db.Entry(note).Collection(n => n.ObjectiveMetrics).LoadAsync(cancellationToken);
-        }
-
-        var existingMetrics = note.ObjectiveMetrics.ToList();
-        db.ObjectiveMetrics.RemoveRange(existingMetrics);
-        note.ObjectiveMetrics.Clear();
-
-        foreach (var metric in payload.Objective.Metrics.Where(metric => !string.IsNullOrWhiteSpace(metric.Value)))
-        {
-            db.ObjectiveMetrics.Add(new ObjectiveMetric
-            {
-                NoteId = note.Id,
-                BodyPart = metric.BodyPart,
-                MetricType = metric.MetricType,
-                Value = metric.Value,
-                IsWNL = metric.IsWithinNormalLimits
-            });
-        }
-    }
 
     private Task SyncOutcomeMeasuresAsync(
         ClinicalNote note,
@@ -1973,30 +1925,6 @@ public sealed class NoteWorkspaceV2Service(
                    JsonSerializer.Serialize(payload, SerializerOptions),
                    SerializerOptions)
                ?? new NoteWorkspaceV2Payload { NoteType = payload.NoteType };
-    }
-
-    private async Task<Dictionary<(BodyPart BodyPart, MetricType MetricType), string>> GetPreviousMetricMapAsync(
-        ClinicalNote note,
-        CancellationToken cancellationToken)
-    {
-        var previousMetrics = await db.ObjectiveMetrics
-            .Include(metric => metric.Note)
-            .Where(metric => metric.NoteId != note.Id &&
-                             metric.Note != null &&
-                             metric.Note.PatientId == note.PatientId &&
-                             metric.Note.DateOfService < note.DateOfService)
-            .OrderByDescending(metric => metric.Note!.DateOfService)
-            .Select(metric => new
-            {
-                metric.BodyPart,
-                metric.MetricType,
-                metric.Value
-            })
-            .ToListAsync(cancellationToken);
-
-        return previousMetrics
-            .GroupBy(metric => (metric.BodyPart, metric.MetricType))
-            .ToDictionary(group => group.Key, group => group.First().Value);
     }
 
     private static string BuildPlanOfCareNarrative(WorkspacePlanV2 plan)

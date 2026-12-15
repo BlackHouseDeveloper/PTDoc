@@ -2345,8 +2345,35 @@ namespace PTDoc.Infrastructure.Data.Migrations
                     b.Property<int>("MetricType")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("MotionMode")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MovementId")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("NormValue")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<Guid>("NoteId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("PreviousValue")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("ReferenceDocumentPath")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ReferenceVersion")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<string>("Side")
                         .HasMaxLength(20)

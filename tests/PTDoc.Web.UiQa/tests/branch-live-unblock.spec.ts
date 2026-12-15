@@ -824,6 +824,111 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
     });
   });
 
+  for (const width of [390, 768, 1440]) {
+    test(`Plan 21 ROM comparisons, keyboard and signed read-only at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await loginAs(page, 'pt');
+      const patient = await createSyntheticPatient(page, `rom-${width}`);
+      const draft = await createDraftNote(page, patient.id, 0);
+      const notePath = `/api/v1/notes/${draft.note!.id}`;
+      const route = `/patient/${patient.id}/note/${draft.note!.id}`;
+      await gotoInteractive(page, route);
+      await page.getByTestId('soap-tab-objective').click();
+      const guard = page.getByTestId('incomplete-note-modal');
+      const region = page.getByRole('combobox', { name: 'Body Region' });
+      await expect.poll(async () => await guard.isVisible() || await region.isVisible()).toBe(true);
+      if (await guard.isVisible()) await guard.getByTestId('incomplete-note-continue').click();
+      await region.selectOption('Knee');
+      await page.getByRole('button', { name: 'Add Knee Flexion', exact: true }).click();
+      await region.selectOption('Cervical');
+      await page.getByRole('button', { name: 'Add Flexion', exact: true }).click();
+      const rows = page.getByTestId('objective-rom-row');
+      await expect(rows).toHaveCount(6);
+      const cells = [
+        ['Knee', 'Left', 'Active'], ['Knee', 'Left', 'Passive'],
+        ['Knee', 'Right', 'Active'], ['Knee', 'Right', 'Passive'],
+        ['Cervical', 'Unsided', 'Active'], ['Cervical', 'Unsided', 'Passive']
+      ];
+      const cell = (part: string, side: string, mode: string) =>
+        rows.filter({ has: page.locator('legend').filter({ hasText: part }) }).filter({ hasText: `${side} · ${mode}` });
+      for (const [i, [part, side, mode]] of cells.entries()) {
+        const row = cell(part, side, mode);
+        const previous = row.getByLabel('Previous value');
+        const current = row.getByLabel('Current value');
+        await previous.focus();
+        await page.keyboard.press('Tab');
+        await expect(current).toBeFocused();
+        await previous.fill(String(70 + i));
+        await current.fill(String(90 + i));
+        const bounds = await current.boundingBox();
+        expect(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1).toBe(true);
+        await expect(row.locator('.rom-editor__source')).toContainText('version');
+      }
+      await region.selectOption('Knee');
+      await saveDraftAndWait(page);
+      await gotoInteractive(page, route + '?section=objective');
+      type Metric = { metricType: number; bodyPart: number; side?: string; motionMode: number; unit: string; movementId: string;
+        previousValue: string; value: string; normValue: string; referenceDocumentPath: string; referenceVersion: string };
+      type Detail = { note: { contentJson: string; objectiveMetrics: Metric[]; signatureHash?: string } };
+      const detail = await apiJson<Detail>(page, 'GET', notePath);
+      expect(detail.note.contentJson).not.toMatch(/editorRowId/i);
+      const payload = JSON.parse(detail.note.contentJson);
+      for (const [i, [part, side, mode]] of cells.entries()) {
+        const row = cell(part, side, mode);
+        await expect(row.getByLabel('Previous value')).toHaveValue(String(70 + i));
+        await expect(row.getByLabel('Current value')).toHaveValue(String(90 + i));
+        const expected = { bodyPart: part === 'Knee' ? 0 : 6, movementId: part === 'Knee' ? 'knee:knee-flexion' : 'cervical:flexion',
+          side: side === 'Unsided' ? null : side, motionMode: mode === 'Active' ? 1 : 2,
+          previousValue: String(70 + i), value: String(90 + i), unit: 'degrees' };
+        for (const metrics of [detail.note.objectiveMetrics, payload.objective.metrics] as Metric[][]) {
+          expect(metrics).toHaveLength(6);
+          const match = metrics.find(m => m.bodyPart === expected.bodyPart && (m.side ?? null) === expected.side && m.motionMode === expected.motionMode);
+          expect({ ...match, side: match?.side ?? null }).toMatchObject(expected);
+          expect(match?.normValue).toBeTruthy();
+          expect(match?.referenceDocumentPath).toBeTruthy();
+          expect(match?.referenceVersion).toBeTruthy();
+        }
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+
+      // Wait for a quiet autosave to apply its response while the Objective input has focus.
+      await page.getByTestId('objective-mmt-section').getByRole('button', { name: '+ Add Row' }).click();
+      const measurement = page.getByTestId('objective-mmt-row').getByLabel('Measurement', { exact: true });
+      const savedMeasurement = async (name: string) => {
+        const { note } = await apiJson<Detail>(page, 'GET', notePath);
+        return JSON.parse(note.contentJson).objective.metrics.some((m: { name: string }) => m.name === name);
+      };
+      await measurement.fill('Synthetic strength check');
+      await expect.poll(() => savedMeasurement('Synthetic strength check')).toBe(true);
+      await expect(page.getByTestId('footer-state-label')).toContainText(/\bSaved$/i);
+      await expect(measurement).toBeFocused();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' revised');
+      await expect.poll(() => savedMeasurement('Synthetic strength check revised')).toBe(true);
+
+      // Inspect an already-signed evaluation in the harness's disposable seeded database.
+      const signedNotes = await apiJson<{ id: string; patientId: string }[]>(page, 'GET',
+        '/api/v1/notes/?noteType=Evaluation&status=signed&take=100');
+      let signedFixture: { id: string; patientId: string; contentJson: string; hash: string } | undefined;
+      for (const candidate of signedNotes) {
+        const { note } = await apiJson<Detail>(page, 'GET', `/api/v1/notes/${candidate.id}`);
+        if (note.signatureHash && note.objectiveMetrics.some(m => m.metricType === 0 && m.value)) {
+          signedFixture = { ...candidate, contentJson: note.contentJson, hash: note.signatureHash };
+          break;
+        }
+      }
+      if (!signedFixture) throw new Error('The disposable seed must include a signed evaluation with recorded ROM.');
+      await gotoInteractive(page, `/patient/${signedFixture.patientId}/note/${signedFixture.id}?section=objective`);
+      await expect(rows.first().getByLabel('Current value')).toBeDisabled();
+      await expect(rows.first().getByLabel('Previous value')).toBeDisabled();
+      await expect(region).toBeDisabled();
+      await expect(rows.getByRole('button', { name: 'Remove observation' })).toHaveCount(0);
+      const after = await apiJson<Detail>(page, 'GET', `/api/v1/notes/${signedFixture.id}`);
+      expect(after.note.contentJson).toBe(signedFixture.contentJson);
+      expect(after.note.signatureHash).toBe(signedFixture.hash);
+    });
+  }
+
   test('SOAP intervention remediation uses a purpose-created writable Evaluation draft', async ({ page }, testInfo) => {
     await loginAs(page, 'pt');
     const patient = await createSyntheticPatient(page, 'soap-interventions');

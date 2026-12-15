@@ -291,8 +291,60 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
         }
 
         await AssertOrganizationRoleRollbackGuardAsync(context);
+        await AssertRomUpgradeCycleAsync(context);
         await AssertSchemaQueryableAsync(context);
         await AssertCrudRoundTripAsync(context);
+    }
+
+    private static async Task AssertRomUpgradeCycleAsync(ApplicationDbContext db)
+    {
+        // This suite owns a disposable provider database. Downgrade intentionally drops the new dimensions.
+        const string previousMigration = "20261209010000_AddNoteHandoffs";
+        const string romMigration = "20261210010000_AddObjectiveMetricDimensions";
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync(previousMigration);
+        var patient = new Patient { FirstName = "Synthetic", LastName = "ROM", DateOfBirth = DateTime.UnixEpoch };
+        var note = new ClinicalNote { PatientId = patient.Id, DateOfService = DateTime.UtcNow.Date };
+        db.AddRange(patient, note);
+        await db.SaveChangesAsync();
+        var id = Guid.NewGuid();
+        var timestamp = DateTime.UnixEpoch;
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ObjectiveMetrics" ("Id","NoteId","BodyPart","MetricType","Value","IsWNL","LastModifiedUtc","Side","Unit")
+            VALUES ({id},{note.Id},{(int)BodyPart.Knee},{(int)MetricType.ROM},'81',{false},{timestamp},'Left','degrees')
+            """);
+        await migrator.MigrateAsync(romMigration);
+        var row = await db.ObjectiveMetrics.SingleAsync(m => m.Id == id);
+        Assert.Null(row.MotionMode);
+        Assert.Null(row.MovementId);
+        row.MotionMode = RomMotionMode.Passive;
+        row.MovementId = "synthetic-flexion";
+        row.PreviousValue = "76";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await migrator.MigrateAsync(previousMigration);
+        await migrator.MigrateAsync(romMigration);
+        var upgraded = await db.ObjectiveMetrics.AsNoTracking().SingleAsync(m => m.Id == id);
+        Assert.Equal(note.Id, upgraded.NoteId);
+        Assert.Equal(BodyPart.Knee, upgraded.BodyPart);
+        Assert.Equal(MetricType.ROM, upgraded.MetricType);
+        Assert.Equal("81", upgraded.Value);
+        Assert.Equal("Left", upgraded.Side);
+        Assert.Equal("degrees", upgraded.Unit);
+        Assert.Equal(timestamp, upgraded.LastModifiedUtc);
+        Assert.False(upgraded.IsWNL);
+        Assert.Null(upgraded.MotionMode);
+        Assert.Null(upgraded.MovementId);
+        Assert.Null(upgraded.PreviousValue);
+        Assert.Null(upgraded.Name);
+        Assert.Null(upgraded.NormValue);
+        Assert.Null(upgraded.ReferenceDocumentPath);
+        Assert.Null(upgraded.ReferenceVersion);
+        // Deleting the parent with no tracked dependent exercises the database FK after rollback.
+        await db.ClinicalNotes.Where(n => n.Id == note.Id).ExecuteDeleteAsync();
+        Assert.False(await db.ObjectiveMetrics.AnyAsync(m => m.Id == id));
+        await db.Patients.Where(p => p.Id == patient.Id).ExecuteDeleteAsync();
     }
 
     private static async Task AssertOrganizationRoleRollbackGuardAsync(ApplicationDbContext context)

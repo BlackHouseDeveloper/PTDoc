@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using PTDoc.Application.Compliance;
+using PTDoc.Application.Notes.Workspace;
 using PTDoc.Core.Models;
 
 namespace PTDoc.Infrastructure.Compliance;
@@ -13,18 +15,76 @@ namespace PTDoc.Infrastructure.Compliance;
 public sealed class HashService : IHashService
 {
     private static readonly Regex CollapseWhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public string GenerateHash(ClinicalNote note)
+    public string GenerateHash(ClinicalNote note) => GenerateHash(note, includeDimensions: true);
+
+    public HashVerificationStatus VerifyHash(ClinicalNote note, string expectedHash)
+    {
+        if (GenerateHash(note) == expectedHash) return HashVerificationStatus.Verified;
+        if (GenerateHash(note, includeDimensions: false) != expectedHash) return HashVerificationStatus.Altered;
+
+        // The six-field hash authenticates the signed JSON. Direct edits on old notes
+        // could copy individual observations from that JSON into the new columns.
+        var actual = note.ObjectiveMetrics.Select(ObjectiveMetricInputV2.FromMetric).ToList();
+        var withoutJsonEvidence = actual.Count == 0
+            ? HashVerificationStatus.Verified
+            : HashVerificationStatus.HistoricalMetadataUnverified;
+        JsonNode? root;
+        try { root = JsonNode.Parse(note.ContentJson, new JsonNodeOptions { PropertyNameCaseInsensitive = true }); }
+        catch (JsonException) { return withoutJsonEvidence; }
+        try
+        {
+            if (root is not JsonObject || root["objective"] is not JsonObject objective)
+                return withoutJsonEvidence;
+            var hasVersion = objective.TryGetPropertyValue("measurementSchemaVersion", out var version);
+            if (objective["metrics"] is not JsonArray rows)
+                return hasVersion ? HashVerificationStatus.HistoricalMetadataUnverified : withoutJsonEvidence;
+            var recorded = rows.Deserialize<List<ObjectiveMetricInputV2>>(JsonOptions)!;
+            if (recorded.Any(m => m is null)) return HashVerificationStatus.HistoricalMetadataUnverified;
+            if (!hasVersion)
+            {
+                // JSON-only observations have no corresponding typed row. For rows
+                // that do correspond, check both directions, including multiplicity.
+                var typedKeys = actual.Select(LegacyKey).ToHashSet();
+                var evidence = recorded.Where(m => typedKeys.Contains(LegacyKey(m)));
+                var supported = actual.All(m => m.MovementId is null && m.MotionMode is null)
+                    && SameRows(actual, evidence);
+                return supported ? HashVerificationStatus.Verified : HashVerificationStatus.HistoricalMetadataUnverified;
+            }
+
+            if (version is not null && version.Deserialize<int>(JsonOptions) != 1)
+                return HashVerificationStatus.HistoricalMetadataUnverified;
+            var expected = recorded.Where(m => !string.IsNullOrWhiteSpace(m.Value) || m.MotionMode.HasValue || m.MovementId is not null);
+            if (SameRows(actual, expected)) return HashVerificationStatus.Verified;
+            return version is null ? HashVerificationStatus.HistoricalMetadataUnverified : HashVerificationStatus.Altered;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            return HashVerificationStatus.HistoricalMetadataUnverified;
+        }
+
+        static (BodyPart, MetricType, string, string?, string?, bool) LegacyKey(ObjectiveMetricInputV2 row) =>
+            (row.BodyPart, row.MetricType, NormalizeString(row.Value), row.Side is null ? null : NormalizeString(row.Side),
+                row.Unit is null ? null : NormalizeString(row.Unit), row.IsWithinNormalLimits);
+
+        static bool SameRows(IEnumerable<ObjectiveMetricInputV2> left, IEnumerable<ObjectiveMetricInputV2> right) =>
+            left.Select(Snapshot).Order(StringComparer.Ordinal).SequenceEqual(right.Select(Snapshot).Order(StringComparer.Ordinal));
+
+        static string Snapshot(ObjectiveMetricInputV2 row) => JsonSerializer.Serialize(row, JsonOptions);
+    }
+
+    private static string GenerateHash(ClinicalNote note, bool includeDimensions)
     {
         ArgumentNullException.ThrowIfNull(note);
 
-        var canonicalDocument = BuildCanonicalDocument(note);
+        var canonicalDocument = BuildCanonicalDocument(note, includeDimensions);
         using var sha256 = SHA256.Create();
         var hashBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(canonicalDocument));
         return Convert.ToHexString(hashBytes);
     }
 
-    private static string BuildCanonicalDocument(ClinicalNote note)
+    private static string BuildCanonicalDocument(ClinicalNote note, bool includeDimensions)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -51,17 +111,17 @@ public sealed class HashService : IHashService
             WriteCanonicalJsonPayload(writer, note.CptCodesJson, sortTopLevelArrayItems: true);
 
             writer.WritePropertyName("ObjectiveMetrics");
-            WriteObjectiveMetrics(writer, note.ObjectiveMetrics);
+            WriteObjectiveMetrics(writer, note.ObjectiveMetrics, includeDimensions);
             writer.WriteEndObject();
         }
 
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    private static void WriteObjectiveMetrics(Utf8JsonWriter writer, IEnumerable<ObjectiveMetric>? metrics)
+    private static void WriteObjectiveMetrics(Utf8JsonWriter writer, IEnumerable<ObjectiveMetric>? metrics, bool includeDimensions)
     {
         var canonicalMetrics = (metrics ?? Array.Empty<ObjectiveMetric>())
-            .Select(BuildCanonicalObjectiveMetricJson)
+            .Select(metric => BuildCanonicalObjectiveMetricJson(metric, includeDimensions))
             .OrderBy(json => json, StringComparer.Ordinal)
             .ToList();
 
@@ -75,7 +135,7 @@ public sealed class HashService : IHashService
         writer.WriteEndArray();
     }
 
-    private static string BuildCanonicalObjectiveMetricJson(ObjectiveMetric metric)
+    private static string BuildCanonicalObjectiveMetricJson(ObjectiveMetric metric, bool includeDimensions)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -87,6 +147,16 @@ public sealed class HashService : IHashService
             WriteNormalizedStringProperty(writer, "Side", metric.Side);
             WriteNormalizedStringProperty(writer, "Unit", metric.Unit);
             writer.WriteBoolean("IsWNL", metric.IsWNL);
+            if (includeDimensions)
+            {
+                writer.WriteString("Name", metric.Name);
+                writer.WriteString("MovementId", metric.MovementId);
+                writer.WriteString("MotionMode", metric.MotionMode?.ToString());
+                writer.WriteString("PreviousValue", metric.PreviousValue);
+                writer.WriteString("NormValue", metric.NormValue);
+                writer.WriteString("ReferenceDocumentPath", metric.ReferenceDocumentPath);
+                writer.WriteString("ReferenceVersion", metric.ReferenceVersion);
+            }
             writer.WriteEndObject();
         }
 

@@ -2140,6 +2140,57 @@ public sealed class NoteWorkspacePageTests : TestContext
         aiService.Verify(service => service.GenerateAssessmentAsync(It.IsAny<AssessmentGenerationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Fact]
+    public void AssessmentInputs_UseCurrentMeasurementsForSelectedRegion()
+    {
+        var mapper = new NoteWorkspacePayloadMapper(new IntakeReferenceDataCatalogService(), new OutcomeMeasureRegistry());
+        var payload = mapper.MapToUiPayload(new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Evaluation,
+            Objective = new WorkspaceObjectiveV2
+            {
+                PrimaryBodyPart = BodyPart.Knee,
+                Metrics =
+                [
+                    new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Side = "Left", MotionMode = RomMotionMode.Active, Unit = "degrees", Value = "90" },
+                    new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Side = "Right", MotionMode = RomMotionMode.Passive, Unit = "degrees", Value = "98" },
+                    new() { Name = "Flexion", BodyPart = BodyPart.Cervical, MetricType = MetricType.ROM, Unit = "degrees", Value = "44" },
+                    new() { Name = "Extension", BodyPart = BodyPart.Other, MetricType = MetricType.MMT, Value = "4/5" }
+                ]
+            }
+        });
+        // The editor can be newer than the last saved structured snapshot.
+        payload.Objective.Metrics[0].Value = "98";
+        var patientId = Guid.NewGuid();
+        var noteId = Guid.NewGuid();
+        var patient = new Mock<IPatientService>();
+        patient.Setup(s => s.GetByIdAsync(patientId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PatientResponse { Id = patientId, FirstName = "Synthetic", LastName = "Assessment" });
+        var workspace = new Mock<INoteWorkspaceService>();
+        workspace.Setup(s => s.LoadAsync(patientId, noteId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NoteWorkspaceLoadResult { Success = true, NoteId = noteId, WorkspaceNoteType = "Evaluation Note", Status = NoteStatus.Draft, Payload = payload });
+        Services.AddSingleton(patient.Object);
+        Services.AddSingleton(workspace.Object);
+        Services.AddSingleton(Mock.Of<IAiClinicalGenerationService>());
+        Services.AddSingleton<IOutcomeMeasureRegistry>(new OutcomeMeasureRegistry());
+        Services.AddSingleton(new DraftAutosaveService());
+
+        var page = RenderComponent<global::PTDoc.UI.Pages.Patient.NoteWorkspacePage>(parameters => parameters
+            .Add(c => c.PatientId, patientId.ToString()).Add(c => c.NoteId, noteId.ToString()));
+        page.WaitForAssertion(() => Assert.Equal("Evaluation Note", page.Find("[data-testid='note-type-select']").GetAttribute("value")));
+        page.Find("[data-testid='soap-tab-assessment']").Click();
+        page.WaitForAssertion(() => page.Find("[data-testid='incomplete-note-modal']"));
+        page.Find("[data-testid='incomplete-note-continue']").Click();
+        var assessment = page.FindComponent<global::PTDoc.UI.Components.Notes.Workspace.AssessmentTab>().Instance;
+        var metrics = assessment.ObjectiveInputs.Where(input => input.Label == "Objective metric - ROM").ToArray();
+        Assert.All(metrics, input => Assert.Equal("Knee", input.BodyPart));
+        Assert.Equal(new[] { "Knee Flexion Left Active (degrees); 98", "Knee Flexion Right Passive (degrees); 98" },
+            metrics.Select(input => input.Value));
+        var strength = Assert.Single(assessment.ObjectiveInputs, input => input.Label == "Objective metric - MMT");
+        Assert.Equal("Knee", strength.BodyPart);
+        Assert.Equal("Extension; 4/5", strength.Value);
+    }
+
     [Theory]
     [InlineData(false, null, "Unable to rise from chair without pushing off with hands")]
     [InlineData(true, null, "Unable to rise from chair without pushing off with hands")]

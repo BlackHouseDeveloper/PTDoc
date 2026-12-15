@@ -1292,4 +1292,141 @@ public class DailyNoteServiceTests : IDisposable
         Assert.Equal(original, (await _db.ClinicalNotes.AsNoTracking().SingleAsync(n => n.Id == note.Id)).ContentJson);
     }
 
+    [Fact]
+    public async Task VersionedRom_LegacyDailyApiRoundTripsDimensionsAndRejectsOlderWriter()
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        request.Content.MeasurementSchemaVersion = 1;
+        var rows = ObjectiveMetricDimensions.CreateRomRows(BodyPart.Knee,
+            new("knee:flexion", "Flexion", "reference", "degrees", "source.md", "v1"));
+        request.Content.ObjectiveMeasures = rows.Select((row, index) => new ObjectiveMeasureEntryDto
+        {
+            MeasureType = (int)ObjectiveMeasureType.ROM,
+            BodyPart = row.BodyPart.ToString(),
+            Specificity = row.Name,
+            MovementId = row.MovementId,
+            Side = row.Side,
+            MotionMode = row.MotionMode,
+            Unit = row.Unit,
+            Value = index == 0 ? "108" : "",
+            BaselineValue = (95 + index).ToString(),
+            Notes = row.NormValue,
+            ReferenceDocumentPath = row.ReferenceDocumentPath,
+            ReferenceVersion = row.ReferenceVersion,
+            IsWithinNormalLimits = index == 0
+        }).ToList();
+        var saved = await _service.SaveDraftAsync(request);
+        Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
+        var note = await _db.ClinicalNotes.SingleAsync();
+        var read = await _service.GetByIdAsync(note.Id);
+        Assert.Equal(1, read!.Content.MeasurementSchemaVersion);
+        var posted = new SaveDailyNoteJsonRequest
+        {
+            PatientId = patient.Id,
+            DateOfService = request.DateOfService,
+            Content = JsonSerializer.SerializeToElement(read.Content)
+        };
+        Assert.True((await _service.SaveDraftAsync(posted)).IsValid);
+        _db.ChangeTracker.Clear();
+        var original = (await _db.ClinicalNotes.SingleAsync()).ContentJson;
+        var typed = await _db.ObjectiveMetrics.Where(m => m.NoteId == note.Id).ToListAsync();
+        Assert.Equal(4, typed.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var metric = typed.Single(m => ObjectiveMetricDimensions.Key(m) == ObjectiveMetricDimensions.Key(rows[i]));
+            Assert.Equal(i == 0 ? "108" : "", metric.Value);
+            Assert.Equal(i == 0, metric.IsWNL);
+            Assert.Equal((95 + i).ToString(), metric.PreviousValue);
+            Assert.Equal("source.md", metric.ReferenceDocumentPath);
+            Assert.Equal("v1", metric.ReferenceVersion);
+        }
+        var older = await _service.SaveDraftAsync(BuildRequest(patient.Id));
+        Assert.False(older.IsValid);
+        Assert.Equal(original, (await _db.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+    }
+
+    [Fact]
+    public async Task DailyRoundTrip_PreservesWnlOnlyObservationWithoutInferringDimensions()
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        request.Content.MeasurementSchemaVersion = 1;
+        request.Content.ObjectiveMeasures =
+        [
+            new()
+            {
+                Specificity = "Rotation",
+                BodyPart = "Cervical",
+                MeasureType = (int)ObjectiveMeasureType.ROM,
+                IsWithinNormalLimits = true,
+                BaselineValue = "41",
+                Notes = "recorded reference",
+                ReferenceDocumentPath = "fixture.md",
+                ReferenceVersion = "v1"
+            },
+            new() { Specificity = "Empty placeholder", BodyPart = "Cervical", MeasureType = (int)ObjectiveMeasureType.ROM }
+        ];
+        Assert.True((await _service.SaveDraftAsync(request)).IsValid);
+        var note = await _db.ClinicalNotes.SingleAsync();
+        var daily = (await _service.GetByIdAsync(note.Id))!.Content;
+        var observed = Assert.Single(daily.ObjectiveMeasures);
+        Assert.True(observed.IsWithinNormalLimits);
+        Assert.Equal("Rotation", observed.Specificity);
+        Assert.True((await _service.SaveDraftAsync(new SaveDailyNoteJsonRequest
+        {
+            PatientId = patient.Id,
+            DateOfService = request.DateOfService,
+            Content = JsonSerializer.SerializeToElement(daily)
+        })).IsValid);
+        _db.ChangeTracker.Clear();
+        var typed = await _db.ObjectiveMetrics.SingleAsync(m => m.NoteId == note.Id);
+        var stored = await _db.ClinicalNotes.SingleAsync(n => n.Id == note.Id);
+        var row = Assert.Single(JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(stored.ContentJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Objective.Metrics);
+        Assert.True(typed.IsWNL && row.IsWithinNormalLimits);
+        Assert.Equal(string.Empty, typed.Value);
+        Assert.Equal(typed.Value, row.Value);
+        Assert.Equal("41", typed.PreviousValue);
+        Assert.Equal("recorded reference", typed.NormValue);
+        Assert.Equal("fixture.md", typed.ReferenceDocumentPath);
+        Assert.Equal("v1", typed.ReferenceVersion);
+        Assert.Equal((typed.PreviousValue, typed.NormValue, typed.ReferenceDocumentPath, typed.ReferenceVersion),
+            (row.PreviousValue, row.NormValue, row.ReferenceDocumentPath, row.ReferenceVersion));
+        Assert.Null(typed.MotionMode);
+        Assert.Null(row.MotionMode);
+        Assert.Null(typed.Side);
+        Assert.Null(row.Side);
+    }
+
+    [Theory]
+    [InlineData("""{"schemaVersion":2,"objective":{"measurementSchemaVersion":1}}""")]
+    [InlineData("""{"schemaVersion":2,"objective":{"measurementSchemaVersion":1,"metrics":[{"motionMode":"unknown"}]}}""")]
+    [InlineData("""{"measurementSchemaVersion":1}""")]
+    [InlineData("""{"measurementSchemaVersion":1,"objectiveMeasures":[{"motionMode":"unknown"}]}""")]
+    public async Task DailyJson_RejectsIncompleteMeasurementsBeforeFirstSaveAndUpdate(string json)
+    {
+        var patient = await CreatePatientAsync();
+        var valid = BuildRequest(patient.Id);
+        var invalid = new SaveDailyNoteJsonRequest
+        {
+            PatientId = patient.Id,
+            DateOfService = valid.DateOfService,
+            Content = JsonSerializer.Deserialize<JsonElement>(json)
+        };
+        Assert.False((await _service.SaveDraftAsync(invalid)).IsValid);
+        Assert.Empty(await _db.ClinicalNotes.ToListAsync());
+
+        valid.Content.MeasurementSchemaVersion = 1;
+        valid.Content.ObjectiveMeasures = [new() { MeasureType = (int)ObjectiveMeasureType.ROM, Specificity = "Flexion", BodyPart = "Knee", Side = "Left", MotionMode = RomMotionMode.Active, Value = "81" }];
+        Assert.True((await _service.SaveDraftAsync(valid)).IsValid);
+        var before = (await _db.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
+        var rowId = (await _db.ObjectiveMetrics.AsNoTracking().SingleAsync()).Id;
+        Assert.False((await _service.SaveDraftAsync(invalid)).IsValid);
+        Assert.Equal(before, (await _db.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        var after = await _db.ObjectiveMetrics.AsNoTracking().SingleAsync();
+        Assert.Equal(rowId, after.Id);
+        Assert.Equal("81", after.Value);
+    }
+
 }

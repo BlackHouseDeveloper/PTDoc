@@ -39,8 +39,22 @@ public class ObjectiveVm
     public List<ExerciseRowEntry> ExerciseRows { get; set; } = new();
 }
 
-public sealed class ObjectiveMetricRowEntry
+public abstract class ObjectiveEditorRow
 {
+    // Editor-only identity survives cloned render models, including ambiguous duplicate legacy observations.
+    // The workspace mapper deliberately does not persist this as a clinical observation dimension.
+    public Guid EditorRowId { get; set; } = Guid.NewGuid();
+}
+
+public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
+{
+    public string? MovementId { get; set; }
+    public RomMotionMode? MotionMode { get; set; }
+    public string? ReferenceDocumentPath { get; set; }
+    public string? ReferenceVersion { get; set; }
+    public string? Side { get; set; }
+    public string? Unit { get; set; }
+
     public string Name { get; set; } = string.Empty;
     public string? BodyPart { get; set; }
     public MetricType MetricType { get; set; } = MetricType.Other;
@@ -48,9 +62,28 @@ public sealed class ObjectiveMetricRowEntry
     public string? PreviousValue { get; set; }
     public string? NormValue { get; set; }
     public bool IsWithinNormalLimits { get; set; }
+
+    public string GetMeasurementResult()
+    {
+        var value = Value?.Trim() ?? string.Empty;
+        if (!IsWithinNormalLimits) return value;
+        return value.Length == 0 ? "Within normal limits" : $"{value} (Within normal limits)";
+    }
+
+    public string GetMeasurementLabel()
+    {
+        if (MetricType != MetricType.ROM) return Name?.Trim() ?? string.Empty;
+        var movement = string.IsNullOrWhiteSpace(Name) ? MovementId : Name.Trim();
+        if (string.IsNullOrWhiteSpace(movement) && string.IsNullOrWhiteSpace(Value) && string.IsNullOrWhiteSpace(PreviousValue) &&
+            string.IsNullOrWhiteSpace(NormValue) && !IsWithinNormalLimits) return string.Empty;
+        var region = BodyPart == "PelvicFloor" ? "Pelvic Floor" : BodyPart;
+        var parts = new[] { region, movement ?? "ROM", Side, MotionMode?.ToString() };
+        var label = string.Join(" ", parts.Where(part => !string.IsNullOrWhiteSpace(part)));
+        return string.IsNullOrWhiteSpace(Unit) ? label : $"{label} ({Unit.Trim()})";
+    }
 }
 
-public sealed class SpecialTestEntry
+public sealed class SpecialTestEntry : ObjectiveEditorRow
 {
     public string Name { get; set; } = string.Empty;
     public string? Side { get; set; }
@@ -58,7 +91,7 @@ public sealed class SpecialTestEntry
     public string? Notes { get; set; }
 }
 
-public sealed class ExerciseRowEntry
+public sealed class ExerciseRowEntry : ObjectiveEditorRow
 {
     public string? SourceItemId { get; set; }
     public string? SourceCatalogVersion { get; set; }

@@ -13,6 +13,7 @@ using PTDoc.Application.Pdf;
 using PTDoc.Application.Services;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.Data;
+using PTDoc.Infrastructure.Notes.Workspace;
 using PTDoc.Infrastructure.Services;
 
 namespace PTDoc.Infrastructure.Integrations;
@@ -1961,6 +1962,7 @@ public sealed class IntegrationOperationsService : IIntegrationOperationsService
     {
         var dto = new NoteExportDto
         {
+            StoredRomMetrics = await ObjectiveMetricPersistence.ReadLegacyRomForExportAsync(_db, note.Id, note.ContentJson, cancellationToken),
             NoteId = note.Id,
             IsAddendum = note.IsAddendum,
             ParentNoteId = note.ParentNoteId,
