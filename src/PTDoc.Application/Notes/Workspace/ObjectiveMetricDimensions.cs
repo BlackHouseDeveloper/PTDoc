@@ -60,16 +60,30 @@ public static class ObjectiveMetricDimensions
     public static ObjectiveMetricKey Key(ObjectiveMetric m) => Key(m.BodyPart, m.MetricType, m.MovementId, m.Name, m.Side, m.MotionMode, m.Unit);
     private static string Normalize(string? value) => (value ?? string.Empty).Trim().ToUpperInvariant();
 
-    public static IReadOnlyList<string> Validate(IEnumerable<ObjectiveMetricInputV2> rows)
+    public static IReadOnlyList<string> Validate(IEnumerable<ObjectiveMetricInputV2> rows,
+        IEnumerable<ObjectiveMetricInputV2>? savedRows = null)
     {
         var errors = new List<string>();
         var seen = new HashSet<ObjectiveMetricKey>();
+        // A legacy exemption belongs to one exact saved row, including its original grade and provenance.
+        var historical = (savedRows ?? []).Where(GradedObservations.IsUnclassified)
+            .GroupBy(row => JsonSerializer.Serialize(row, JsonOptions))
+            .ToDictionary(group => group.Key, group => group.Count());
         foreach (var m in rows)
         {
             if (m is null || m.Value is null)
             {
                 errors.Add("Supply a measurement row with a current value or an empty string.");
                 continue;
+            }
+            if (GradedObservations.IsUnclassified(m))
+            {
+                var snapshot = JsonSerializer.Serialize(m, JsonOptions);
+                if (historical.TryGetValue(snapshot, out var copies) && copies > 0)
+                {
+                    historical[snapshot] = copies - 1;
+                    continue;
+                }
             }
             if (m.MotionMode.HasValue && (!Enum.IsDefined(m.MotionMode.Value) || m.MetricType != MetricType.ROM))
                 errors.Add("Active/passive mode is valid only for ROM observations.");
@@ -79,14 +93,19 @@ public static class ObjectiveMetricDimensions
                 errors.Add("Select Left or Right for a paired-region ROM observation.");
             if ((m.MotionMode.HasValue || !string.IsNullOrWhiteSpace(m.MovementId)) && !seen.Add(Key(m)))
                 errors.Add("Duplicate movement, side and mode observations are not allowed.");
+            if (!Enum.IsDefined(m.MetricType)) errors.Add("Unknown objective measurement kind.");
+            errors.AddRange(GradedObservations.Validate(m));
             Check(m.Name, 200); Check(m.Value, 200); Check(m.PreviousValue, 200); Check(m.NormValue, 200);
             Check(m.MovementId, 160); Check(m.Side, 20); Check(m.Unit, 50); Check(m.ReferenceDocumentPath, 500); Check(m.ReferenceVersion, 100);
         }
+        if (historical.Any(entry => entry.Value > 0))
+            errors.Add("Preserve the original unclassified observations when saving this note.");
         return errors;
         void Check(string? value, int limit) { if (value?.Length > limit) errors.Add($"An objective measurement field exceeds its {limit}-character limit."); }
     }
     /// <summary>Used by workspace, legacy note and offline writes, never by historical readers.</summary>
-    public static IReadOnlyList<string> ValidateJsonRevision(string? existingJson, string? incomingJson)
+    public static IReadOnlyList<string> ValidateJsonRevision(string? existingJson, string? incomingJson,
+        IEnumerable<ObjectiveMetricInputV2>? storedMetrics = null)
     {
         var old = ReadObjective(existingJson, out var invalidOldMeasurements);
         var current = ReadObjective(incomingJson, out var invalidNewMeasurements);
@@ -94,18 +113,43 @@ public static class ObjectiveMetricDimensions
             return ["The objective measurement data could not be read. Supply a valid measurements list."];
         var oldHasDimensions = invalidOldMeasurements || old?.MeasurementSchemaVersion is not null || old?.Metrics?.Any(m => m is not null && (m.MotionMode.HasValue || m.MovementId is not null)) == true;
         var newHasDimensions = current?.Metrics?.Any(m => m is not null && (m.MotionMode.HasValue || m.MovementId is not null)) == true;
-        if ((oldHasDimensions || newHasDimensions) && current?.MeasurementSchemaVersion != 1
-            || current?.MeasurementSchemaVersion is not (null or 1))
-            return ["Use a compatible note editor to preserve the measurement dimensions and their schema version."];
-        if (current?.MeasurementSchemaVersion == 1 && current.Metrics is null)
-            return ["A versioned objective section requires a measurements list."];
-        return current is null ? [] : Validate(current.Metrics ?? []);
+        var version = current?.MeasurementSchemaVersion;
+        var needsGradingSchema = old?.MeasurementSchemaVersion == 2 ||
+            (current?.Metrics ?? []).Concat(old?.Metrics ?? []).Any(m =>
+                m is not null && (m.MetricType == MetricType.JointMobility || GradedObservations.IsStructured(m)));
+        if (old?.MeasurementSchemaVersion is not (null or 1 or 2) || version is not (null or 1 or 2) || (oldHasDimensions || newHasDimensions) && version is null ||
+            needsGradingSchema && version != 2)
+            return ["Use a compatible note editor to preserve the measurement kinds, dimensions and their schema version."];
+        var saved = old?.MeasurementSchemaVersion is null && old?.Metrics?.Count is not > 0
+            ? storedMetrics : old?.Metrics;
+        // Older Daily projections can echo schema v2 while mapping a joint grade to Other.
+        var gradedMovements = (saved ?? []).Where(m => m is not null && GradedObservations.IsStructured(m))
+            .Select(m => Key(m) with { Type = MetricType.Other }).ToHashSet();
+        if (current?.Metrics?.Any(m => m is { MetricType: MetricType.Other } &&
+            !string.IsNullOrWhiteSpace(m.MovementId) && gradedMovements.Contains(Key(m))) == true)
+            return ["A recorded graded observation cannot be reclassified as Other."];
+        return Validate(current?.Metrics ?? [], saved);
     }
 
-    public static void EnsureValidJsonRevision(string? existingJson, string? incomingJson)
+    public static bool NeedsStoredGradeSnapshot(string existingJson, string? incomingJson)
     {
-        var errors = ValidateJsonRevision(existingJson, incomingJson);
+        var old = ReadObjective(existingJson, out var invalid);
+        if (invalid || old?.MeasurementSchemaVersion is not null || old?.Metrics?.Count > 0) return false;
+        var current = ReadObjective(incomingJson, out _);
+        return current?.MeasurementSchemaVersion is 1 or 2 || current?.Metrics?.Any(GradedObservations.IsUnclassified) == true;
+    }
+
+    public static void EnsureValidJsonRevision(string? existingJson, string? incomingJson,
+        IEnumerable<ObjectiveMetricInputV2>? storedMetrics = null)
+    {
+        var errors = ValidateJsonRevision(existingJson, incomingJson, storedMetrics);
         if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors));
+    }
+
+    public static bool HasInvalidMeasurementList(string json)
+    {
+        ReadObjective(json, out var invalid);
+        return invalid;
     }
 
     private static WorkspaceObjectiveV2? ReadObjective(string? json, out bool invalidMeasurements)
@@ -127,7 +171,7 @@ public static class ObjectiveMetricDimensions
             invalidMeasurements = true;
             if (versioned && metrics.ValueKind != JsonValueKind.Array) return null;
             var result = objective.Deserialize<WorkspaceObjectiveV2>(JsonOptions);
-            invalidMeasurements = false;
+            invalidMeasurements = result?.Metrics?.Any(row => row?.Value is null) == true;
             return result;
         }
         catch (JsonException) { return null; }

@@ -31,6 +31,7 @@ public class PdfExportResult
 /// </summary>
 public class NoteExportDto
 {
+    public IReadOnlyList<ObjectiveMetricInputV2> StoredLegacyGrades { get; set; } = [];
     public IReadOnlyList<ObjectiveMetricInputV2> StoredRomMetrics { get; set; } = [];
     public Guid NoteId { get; set; }
     public bool IsAddendum { get; set; }

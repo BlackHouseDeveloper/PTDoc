@@ -1293,6 +1293,54 @@ public class DailyNoteServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GradedDailyReadAndSavePreserveBothEnumsGradesAndProvenanceInJsonAndTypedRows()
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        var mmt = GradedObservations.Grades(MetricType.MMT);
+        var joint = GradedObservations.Grades(MetricType.JointMobility);
+        request.Content.MeasurementSchemaVersion = 2;
+        request.Content.ObjectiveMeasures =
+        [
+            new() { MeasureType = (int)ObjectiveMeasureType.MMT, Specificity = "Flexion", BodyPart = "Knee",
+                MovementId = "knee:flexion", Side = "Left", Unit = "grade", Value = mmt[4], BaselineValue = mmt[3], IsWithinNormalLimits = true },
+            new() { MeasureType = (int)ObjectiveMeasureType.JointMobility, Specificity = "Patella", BodyPart = "Knee",
+                MovementId = "joint:1", Side = "Right", Unit = "grade", Value = joint[2], BaselineValue = joint[3] }
+        ];
+        foreach (var row in request.Content.ObjectiveMeasures)
+        {
+            row.ReferenceDocumentPath = "synthetic-grading.md";
+            row.ReferenceVersion = "fixture-version";
+        }
+        var saved = await _service.SaveDraftAsync(request);
+        Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
+        var noteId = saved.DailyNote!.NoteId;
+        var read = await _service.GetByIdAsync(noteId);
+        Assert.Equal(2, read!.Content.MeasurementSchemaVersion);
+        Assert.Equal(request.Content.ObjectiveMeasures.Select(row => row.MeasureType), read.Content.ObjectiveMeasures.Select(row => row.MeasureType));
+        var posted = await _service.SaveDraftAsync(new SaveDailyNoteJsonRequest
+        {
+            PatientId = patient.Id,
+            DateOfService = request.DateOfService,
+            Content = JsonSerializer.SerializeToElement(read.Content)
+        });
+        Assert.True(posted.IsValid, string.Join("; ", posted.Errors));
+        _db.ChangeTracker.Clear();
+        var persisted = await _db.ClinicalNotes.SingleAsync(n => n.Id == noteId);
+        var json = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(persisted.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var typed = (await _db.ObjectiveMetrics.Where(m => m.NoteId == noteId).ToListAsync()).Select(ObjectiveMetricInputV2.FromMetric);
+        foreach (var rows in new[] { json.Objective.Metrics.AsEnumerable(), typed })
+        {
+            var strength = Assert.Single(rows, row => row.MetricType == MetricType.MMT);
+            var mobility = Assert.Single(rows, row => row.MetricType == MetricType.JointMobility);
+            Assert.Equal(("Left", mmt[4], mmt[3], true), (strength.Side, strength.Value, strength.PreviousValue, strength.IsWithinNormalLimits));
+            Assert.Equal(("Right", joint[2], joint[3]), (mobility.Side, mobility.Value, mobility.PreviousValue));
+            Assert.All(rows, row => Assert.Equal(("grade", "synthetic-grading.md", "fixture-version"),
+                (row.Unit, row.ReferenceDocumentPath, row.ReferenceVersion)));
+        }
+    }
+
+    [Fact]
     public async Task VersionedRom_LegacyDailyApiRoundTripsDimensionsAndRejectsOlderWriter()
     {
         var patient = await CreatePatientAsync();

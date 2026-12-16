@@ -2716,4 +2716,55 @@ public class SyncClientProtocolTests
         Assert.Equal("103", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Value);
     }
 
+    [Fact]
+    public async Task ReceiveClientPushAsync_SeparateGradesRejectsCrossKindReplayWithoutMutatingSnapshot()
+    {
+        using var context = CreateInMemoryContext();
+        await SeedClinicalNoteAsync(context, "{}");
+        var note = await context.ClinicalNotes.SingleAsync();
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        var strength = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        var joint = GradedObservations.New(BodyPart.Knee, MetricType.JointMobility, "joint:1", "Accessory", "Right");
+        strength.Value = GradedObservations.Grades(MetricType.MMT)[9];
+        strength.PreviousValue = GradedObservations.Grades(MetricType.MMT)[8];
+        joint.Value = GradedObservations.Grades(MetricType.JointMobility)[3];
+        joint.PreviousValue = GradedObservations.Grades(MetricType.JointMobility)[2];
+        var payload = new NoteWorkspaceV2Payload { NoteType = NoteType.Daily, Objective = new() { MeasurementSchemaVersion = 2, Metrics = [strength, joint] } };
+        ClientSyncPushRequest Request() => new()
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote", ServerId = note.Id, OperationId = Guid.NewGuid(), Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1), DataJson = JsonSerializer.Serialize(new { contentJson = JsonSerializer.Serialize(payload) })
+            }]
+        };
+        var first = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(1, first.AcceptedCount);
+        var before = (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
+        var pull = await engine.GetClientDeltaAsync(DateTime.UnixEpoch, ["ObjectiveMetric"]);
+        var rows = pull.Items.Select(item => JsonSerializer.Deserialize<ObjectiveMetric>(item.DataJson)!).ToList();
+        Assert.Equal(2, rows.Count);
+        foreach (var original in payload.Objective.Metrics)
+        {
+            var copy = Assert.Single(rows, row => row.MetricType == original.MetricType);
+            Assert.Equal(ObjectiveMetricDimensions.Key(original), ObjectiveMetricDimensions.Key(copy));
+            Assert.Equal((original.Value, original.PreviousValue, original.ReferenceDocumentPath, original.ReferenceVersion),
+                (copy.Value, copy.PreviousValue, copy.ReferenceDocumentPath, copy.ReferenceVersion));
+        }
+        strength.Value = joint.Value;
+        var invalidGrade = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(1, invalidGrade.ErrorCount);
+        strength.MovementId = null;
+        var unidentified = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(0, unidentified.AcceptedCount);
+        Assert.Equal(1, unidentified.ErrorCount);
+        payload.Objective.MeasurementSchemaVersion = 1;
+        payload.Objective.Metrics.Clear();
+        var downgrade = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(1, downgrade.ErrorCount);
+        Assert.Equal(before, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        Assert.Equal(GradedObservations.Grades(MetricType.MMT)[9],
+            (await context.ObjectiveMetrics.AsNoTracking().SingleAsync(row => row.MetricType == MetricType.MMT)).Value);
+    }
+
 }

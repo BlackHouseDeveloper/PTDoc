@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Plan 22 strength and joint mobility
+
+- Objective now uses separate manual muscle testing and joint-mobility scales. Selecting a ROM movement seeds a blank strength grade for each applicable side. Entered strength grades survive ROM removal, and clinicians can remove an individual joint assessment.
+- Measurement schema v2 preserves kind, side, current and previous grades, source, and recorded status through workspace, Daily and offline saves, signing review, and export. Historical combined observations retain their original values and appear as unclassified. This uses the existing Plan 21 columns on all three providers. [Plan 22 verification](client-review/plan-22.md#verification-handoff)
+- The local Release build and all 649 focused tests passed, including queued edits after joint removal. Release Core CI passed all 3,103 tests, and the RBAC, Tenancy, OfflineSync and Compliance runs passed. All project format checks and both applicable SQLite smoke tests passed. SQL Server and PostgreSQL passed their applicable migration and smoke checks. Synthetic Chromium verification passed at 390, 768 and 1440 px. The full Debug suite passed 3,695 tests and skipped three PostgreSQL-specific cases.
+
 ### Changed - Plan 21 range of motion
 
 - Direct measurement creation validates field limits before changing the note. Exercise rows keep their editor IDs when a workspace save normalizes whitespace in notes, dosage, assistance or cueing.

@@ -37,7 +37,7 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
         Services.AddSingleton(Mock.Of<INoteWorkspaceService>());
         var original = new ObjectiveVm
         {
-            Metrics = [new() { Name = "MMT", MetricType = MetricType.MMT }],
+            Metrics = [new() { Name = "Accessory", BodyPart = "Cervical", MetricType = MetricType.JointMobility, MovementId = "joint:1", Unit = "grade" }],
             SpecialTests = [new() { Name = "Special test" }],
             ExerciseRows = [new() { SuggestedExercise = "Exercise A" }, new() { SuggestedExercise = "Exercise B" }]
         };
@@ -49,17 +49,20 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
         // Accept the parent's next parameters but leave the previous render's DOM handlers installed.
         await cut.InvokeAsync(() => ((IComponent)cut.Instance).SetParametersAsync(ParameterView.FromDictionary(
             new Dictionary<string, object?> { [nameof(ObjectiveTab.Vm)] = original })));
-        cut.Find("[data-testid='objective-mmt-row'] input").Input("Edited MMT");
+        cut.Find("[data-testid='objective-joint-mobility-section'] input").Input("Edited assessment");
         cut.Find("[data-testid='objective-special-test-row'] input").Input("Edited notes");
         var exercises = cut.FindAll("[data-testid='objective-exercise-row']");
         exercises[1].QuerySelector("input")!.Input("Edited exercise");
         exercises[0].QuerySelector("button")!.Click();
         exercises[0].QuerySelector("input")!.Input("Late event for removed exercise");
-        Assert.Equal("Edited MMT", Assert.Single(changed!.Metrics).Name);
+        Assert.Equal("Edited assessment", Assert.Single(changed!.Metrics).Name);
         Assert.Equal("Edited notes", Assert.Single(changed.SpecialTests).Notes);
         Assert.Equal("Edited exercise", Assert.Single(changed.ExerciseRows).SuggestedExercise);
         Assert.Equal(original.ExerciseRows[1].EditorRowId, changed.ExerciseRows[0].EditorRowId);
-        Assert.Equal("MMT", original.Metrics[0].Name);
+        var joint = cut.Find("[data-testid='objective-joint-mobility-section'] fieldset");
+        joint.QuerySelector("button")!.Click();
+        Assert.Empty(changed.Metrics);
+        Assert.Equal("Accessory", original.Metrics[0].Name);
         Assert.Null(original.SpecialTests[0].Notes);
         Assert.Equal(2, original.ExerciseRows.Count);
     }
@@ -302,7 +305,8 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
 
         cut.WaitForAssertion(() =>
         {
-            Assert.Equal(4, vm.Metrics.Count);
+            Assert.Equal(4, vm.Metrics.Count(metric => metric.MetricType == MetricType.ROM));
+            Assert.Equal(2, vm.Metrics.Count(metric => metric.MetricType == MetricType.MMT));
             Assert.All(vm.Metrics, metric => Assert.Equal("Knee", metric.BodyPart));
             Assert.Single(vm.SpecialTests);
             Assert.Single(vm.ExerciseRows);
@@ -445,7 +449,7 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
     }
 
     [Fact]
-    public void ObjectiveTab_BlankMmtRowsDefaultToPrimaryBodyPartFallback()
+    public void ObjectiveTab_MmtMovementAddsEmptyPairedGradesWithPinnedRegion()
     {
         var workspaceService = new Mock<INoteWorkspaceService>(MockBehavior.Strict);
         var outcomeRegistry = new Mock<IOutcomeMeasureRegistry>(MockBehavior.Strict);
@@ -458,7 +462,8 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
             .Setup(service => service.GetBodyRegionCatalogAsync(BodyPart.Knee, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new BodyRegionCatalog
             {
-                BodyPart = BodyPart.Knee
+                BodyPart = BodyPart.Knee,
+                NormalRangeOfMotionOptions = ["Knee Flexion: 0-135 degrees"]
             });
 
         outcomeRegistry
@@ -476,15 +481,14 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
             .Add(component => component.IsReadOnly, false));
 
         cut.FindAll("button")
-            .First(button => button.TextContent.Contains("+ Add Row", StringComparison.Ordinal))
+            .First(button => button.TextContent.Contains("Add MMT: Knee Flexion", StringComparison.Ordinal))
             .Click();
 
         cut.WaitForAssertion(() =>
         {
-            var metric = Assert.Single(vm.Metrics);
-
-            Assert.Equal(MetricType.MMT, metric.MetricType);
-            Assert.Null(metric.BodyPart);
+            Assert.Equal(2, vm.Metrics.Count);
+            Assert.All(vm.Metrics, metric => { Assert.Equal(MetricType.MMT, metric.MetricType); Assert.Equal("Knee", metric.BodyPart); Assert.Empty(metric.Value); });
+            Assert.Equal(new[] { "Left", "Right" }, vm.Metrics.Select(metric => metric.Side));
         });
 
         workspaceService.VerifyAll();
@@ -492,7 +496,7 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
     }
 
     [Fact]
-    public void ObjectiveTab_RomPinsRegionWhileLegacyMmtRetainsPrimaryFallback()
+    public void ObjectiveTab_RomPinsRegionWhileLegacyMmtRemainsUnclassified()
     {
         var workspaceService = new Mock<INoteWorkspaceService>(MockBehavior.Strict);
         var outcomeRegistry = new Mock<IOutcomeMeasureRegistry>(MockBehavior.Strict);
@@ -544,11 +548,9 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
             var romRow = cut.Find("[data-testid='objective-rom-row']");
             Assert.Contains("Knee", romRow.QuerySelector("legend")!.TextContent);
             Assert.Empty(romRow.QuerySelectorAll("select"));
-            var mmtBodyPartSelect = Assert.IsAssignableFrom<IHtmlSelectElement>(
-                cut.Find("[data-testid='objective-mmt-row'] select.objective-tab__select"));
-
-            Assert.Equal(string.Empty, mmtBodyPartSelect.Value);
-            Assert.Contains("Use primary body part", mmtBodyPartSelect.TextContent, StringComparison.Ordinal);
+            var historical = cut.Find("[data-testid='objective-legacy-grades']");
+            Assert.Contains("4/5", historical.TextContent);
+            Assert.Empty(historical.QuerySelectorAll("input, select"));
         });
 
         workspaceService.VerifyAll();
@@ -612,8 +614,6 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
         Assert.All(romInputs, input => Assert.Null(input.GetAttribute("disabled")));
         Bunit.InputEventDispatchExtensions.Input(romInputs[0], "115");
         Bunit.InputEventDispatchExtensions.Input(cut.FindAll("[data-testid='objective-rom-row'] input:not([type='checkbox'])")[1], "125");
-        Bunit.InputEventDispatchExtensions.Input(FindMetricInputs("objective-mmt-row")[1], "5-/5");
-        Bunit.InputEventDispatchExtensions.Input(FindMetricInputs("objective-mmt-row")[2], "4-/5");
         cut.WaitForAssertion(() =>
         {
             var rom = Assert.Single(vm.Metrics.Where(m => m.MetricType == MetricType.ROM));
@@ -621,17 +621,13 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
             Assert.Equal("135", rom.NormValue);
             Assert.Equal("115", rom.PreviousValue);
             Assert.Equal("125", rom.Value);
-            Assert.Equal("5-/5", mmt.NormValue);
-            Assert.Equal("4-/5", mmt.PreviousValue);
+            Assert.Equal("5/5", mmt.NormValue);
+            Assert.Equal("3/5", mmt.PreviousValue);
         });
 
         workspaceService.VerifyAll();
         outcomeRegistry.VerifyAll();
 
-        List<IHtmlInputElement> FindMetricInputs(string testId) =>
-            cut.Find($"[data-testid='{testId}']")
-                .QuerySelectorAll("input.objective-tab__text-input")
-                .OfType<IHtmlInputElement>()
-                .ToList();
+
     }
 }

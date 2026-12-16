@@ -1963,6 +1963,7 @@ public sealed class IntegrationOperationsService : IIntegrationOperationsService
         var dto = new NoteExportDto
         {
             StoredRomMetrics = await ObjectiveMetricPersistence.ReadLegacyRomForExportAsync(_db, note.Id, note.ContentJson, cancellationToken),
+            StoredLegacyGrades = await ObjectiveMetricPersistence.ReadLegacyGradesForExportAsync(_db, note.Id, note.ContentJson, cancellationToken),
             NoteId = note.Id,
             IsAddendum = note.IsAddendum,
             ParentNoteId = note.ParentNoteId,

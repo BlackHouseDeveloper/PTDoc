@@ -1,0 +1,102 @@
+using Bunit;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using PTDoc.Application.Notes.Workspace;
+using PTDoc.Application.ReferenceData;
+using PTDoc.Core.Models;
+using PTDoc.Infrastructure.ReferenceData;
+using PTDoc.UI.Components.Notes.Models;
+using PTDoc.UI.Components.Notes.Workspace;
+using PTDoc.UI.Services;
+using Xunit;
+
+namespace PTDoc.Tests.UI.Notes;
+
+[Trait("Category", "CoreCi")]
+public sealed class GradedObservationEditorTests : TestContext
+{
+    [Fact]
+    public void SeededMmtStartsEmptyAndKeepsItsGradeAfterRemovingRomAndOneJointSide()
+    {
+        Services.AddLogging();
+        Services.AddSingleton(Mock.Of<INoteWorkspaceService>());
+        Services.AddSingleton<IIntakeReferenceDataCatalogService, IntakeReferenceDataCatalogService>();
+        var original = new ObjectiveVm
+        {
+            SelectedBodyPart = "Knee",
+            Metrics = [Rom(RomMotionMode.Active), Rom(RomMotionMode.Passive)]
+        };
+        var saved = original;
+        var cut = RenderComponent<ObjectiveTab>(p => p.Add(c => c.Vm, original)
+            .Add(c => c.AllowOutcomeAuthoring, false).Add(c => c.VmChanged, vm => { saved = vm; }));
+        const string mmt = "[data-testid='objective-mmt-section']";
+        const string joint = "[data-testid='objective-joint-mobility-section']";
+        Assert.Single(cut.FindAll(mmt + " fieldset"));
+        var grade = GradedObservations.Grades(MetricType.MMT)[9];
+        Assert.DoesNotContain(GradedObservations.Grades(MetricType.JointMobility)[3], cut.Find(mmt).TextContent);
+        Assert.Equal("", cut.FindAll(mmt + " select")[1].GetAttribute("value"));
+        cut.FindAll(mmt + " select")[1].Change(grade);
+        Assert.Equal(2, original.Metrics.Count);
+        Assert.Equal("105", original.Metrics[0].Value);
+        cut.FindAll("[data-testid='objective-rom-row'] button").First().Click();
+        cut.FindAll("[data-testid='objective-rom-row'] button").Single().Click();
+        cut.Find(joint + " button").Click();
+        Assert.DoesNotContain(grade, cut.Find(joint).TextContent);
+        Assert.Equal(2, cut.FindAll(joint + " fieldset").Count);
+        cut.FindAll(joint + " fieldset button").First().Click();
+        Assert.Equal("Right", Assert.Single(saved.Metrics, row => row.MetricType == MetricType.JointMobility).Side);
+        Assert.Equal(grade, Assert.Single(saved.Metrics, row => row.MetricType == MetricType.MMT).Value);
+
+        static ObjectiveMetricRowEntry Rom(RomMotionMode mode) => new()
+        {
+            BodyPart = "Knee",
+            MetricType = MetricType.ROM,
+            MovementId = "knee:flexion",
+            Name = "Flexion",
+            Side = "Left",
+            MotionMode = mode,
+            Unit = "degrees",
+            Value = "105",
+            NormValue = "reference"
+        };
+    }
+
+    [Fact]
+    public void QueuedJointEditIgnoresRemovedAssessment()
+    {
+        var rows = new List<ObjectiveMetricRowEntry>
+        {
+            new() { MetricType = MetricType.JointMobility, MovementId = "joint:1", Name = "First" },
+            new() { MetricType = MetricType.JointMobility, MovementId = "joint:2", Name = "Second" }
+        };
+        var queued = new List<Action<List<ObjectiveMetricRowEntry>>>();
+        var cut = RenderComponent<GradedObservationEditor>(p => p.Add(c => c.Rows, rows)
+            .Add(c => c.EditRows, edit => queued.Add(edit)));
+        const string first = "[data-testid='objective-joint-mobility-section'] fieldset:first-of-type";
+        cut.Find(first + " input").Input("Late edit");
+        cut.Find(first + " button").Click();
+
+        Assert.Equal(2, queued.Count);
+        queued[1](rows); // Apply removal before delivering the queued name change.
+        queued[0](rows);
+        Assert.Equal("Second", Assert.Single(rows).Name);
+    }
+
+    [Fact]
+    public void SpineJointIsUnsidedAndSignedHistoricalEntriesRemainReadOnly()
+    {
+        var rows = new List<ObjectiveMetricRowEntry>();
+        var cut = RenderComponent<GradedObservationEditor>(p => p.Add(c => c.Region, BodyPart.Cervical)
+            .Add(c => c.Rows, rows).Add(c => c.EditRows, edit => edit(rows)));
+        cut.Find("[data-testid='objective-joint-mobility-section'] button").Click();
+        Assert.Null(Assert.Single(rows).Side);
+        rows.Add(new() { MetricType = MetricType.Other, Value = "ambiguous", Name = "old" });
+        rows.Add(new() { MetricType = MetricType.MMT, Value = "4/5", Name = "old strength" });
+        cut.SetParametersAndRender(p => p.Add(c => c.IsReadOnly, true).Add(c => c.Rows, rows));
+        Assert.Equal(2, cut.FindAll("[data-testid='objective-legacy-grades'] fieldset").Count);
+        Assert.Contains("ambiguous", cut.Markup);
+        Assert.Contains("4/5", cut.Markup);
+        Assert.Empty(cut.FindAll("fieldset button"));
+        Assert.All(cut.FindAll("button, select, input"), control => Assert.True(control.HasAttribute("disabled")));
+    }
+}

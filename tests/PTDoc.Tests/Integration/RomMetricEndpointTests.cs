@@ -16,6 +16,48 @@ namespace PTDoc.Tests.Integration;
 public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixture<PtDocApiFactory>
 {
     [Fact]
+    public async Task GradedRowsRequireIdentityOnDirectAndWholeNoteWritesAndPreserveTheSavedSnapshot()
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var strength = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Right");
+        strength.Value = GradedObservations.Grades(MetricType.MMT)[3];
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = 2, Metrics = [strength] } };
+        var (_, note, metric) = await SeedMeasuredNoteAsync(payload);
+        // The existing fixture represents a legacy typed row. Populate its actual schema-v2 dimensions.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stored = await db.ObjectiveMetrics.SingleAsync(m => m.Id == metric.Id);
+            stored.Name = strength.Name;
+            stored.Side = strength.Side;
+            stored.Unit = strength.Unit;
+            stored.MovementId = strength.MovementId;
+            stored.ReferenceDocumentPath = strength.ReferenceDocumentPath;
+            stored.ReferenceVersion = strength.ReferenceVersion;
+            await db.SaveChangesAsync();
+        }
+        var path = $"/api/v1/notes/{note.Id}";
+        var wrongGrade = GradedObservations.Grades(MetricType.JointMobility)[2];
+        using var invalid = await client.PutAsJsonAsync($"{path}/objective-metrics/{metric.Id}", new { Value = wrongGrade });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var unidentified = await client.PostAsJsonAsync($"{path}/objective-metrics", new CreateObjectiveMetricRequest
+        {
+            BodyPart = BodyPart.Knee,
+            MetricType = MetricType.MMT,
+            Value = wrongGrade,
+            Side = "Right",
+            Unit = "grade"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, unidentified.StatusCode);
+        strength.MovementId = null;
+        using var changed = await client.PutAsJsonAsync(path, new UpdateNoteRequest { ContentJson = JsonSerializer.Serialize(payload) });
+        Assert.Equal(HttpStatusCode.BadRequest, changed.StatusCode);
+        var after = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(note.ContentJson, after.ContentJson);
+        Assert.Equal(strength.Value, Assert.Single(after.ObjectiveMetrics).Value);
+    }
+
+    [Fact]
     public async Task DirectMetricWritesAndMetadataOnlySavesAgreeAcrossAllNoteReads()
     {
         using var client = factory.CreateClientWithRole(Roles.PT);
