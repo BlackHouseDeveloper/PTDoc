@@ -443,6 +443,47 @@ public class PdfIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task GradedPdfRetainsStatusSourceAndLegacyClassificationAndHonorsAnEmptyVersionedList()
+    {
+        var dto = CreateDailyWorkspaceV2ExportDto();
+        var workspace = new NoteWorkspaceV2Payload { NoteType = NoteType.Daily };
+        dto.ContentJson = JsonSerializer.Serialize(workspace);
+        var note = new ClinicalNote { Id = dto.NoteId, Patient = new Patient(), ContentJson = dto.ContentJson };
+        note.ObjectiveMetrics.Add(new ObjectiveMetric
+        {
+            MetricType = MetricType.MMT,
+            Name = "Original finding",
+            Value = "unclassified value",
+            PreviousValue = "prior finding",
+            ReferenceVersion = "legacy-source",
+            IsWNL = true
+        });
+        _context.ClinicalNotes.Add(note);
+        await _context.SaveChangesAsync();
+        dto.StoredLegacyGrades = await ObjectiveMetricPersistence.ReadLegacyGradesForExportAsync(_context, note.Id, dto.ContentJson);
+        var historical = FlattenNodeText(_hierarchyBuilder.Build(dto).Root);
+        foreach (var value in new[] { "Historical observations (unclassified)", "Original finding", "prior finding", "Within Normal Limits", "legacy-source" })
+            Assert.Contains(value, historical);
+        workspace.Objective.MeasurementSchemaVersion = 2;
+        var joint = GradedObservations.New(BodyPart.Cervical, MetricType.JointMobility, "joint:1", "Accessory", null);
+        joint.Value = GradedObservations.Grades(MetricType.JointMobility)[3];
+        workspace.Objective.Metrics.Add(joint);
+        dto.ContentJson = JsonSerializer.Serialize(workspace);
+        var current = FlattenNodeText(_hierarchyBuilder.Build(dto).Root);
+        Assert.Contains("Needs Review", current);
+        Assert.Contains(joint.ReferenceVersion!, current);
+        Assert.DoesNotContain("Original finding", current);
+        var pdf = await _renderer.ExportNoteToPdfAsync(dto);
+        Assert.Contains("Joint Mobility", ExtractPdfText(pdf.PdfBytes), StringComparison.OrdinalIgnoreCase);
+        workspace.Objective.Metrics.Clear();
+        dto.ContentJson = JsonSerializer.Serialize(workspace);
+        Assert.Empty(await ObjectiveMetricPersistence.ReadLegacyGradesForExportAsync(_context, note.Id, dto.ContentJson));
+        var empty = FlattenNodeText(_hierarchyBuilder.Build(dto).Root);
+        Assert.DoesNotContain("Original finding", empty);
+        Assert.DoesNotContain("Accessory", empty);
+    }
+
+    [Fact]
     public void Hierarchy_Export_WorkspaceRom_UsesCompactReadableTable()
     {
         var hierarchy = _hierarchyBuilder.Build(CreateRomWorkspaceV2ExportDto());

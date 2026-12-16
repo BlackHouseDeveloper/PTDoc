@@ -50,7 +50,10 @@ public class DailyNoteService : IDailyNoteService
         _overrideService = overrideService;
     }
 
-    public async Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteRequest request, CancellationToken ct = default)
+    public Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteRequest request, CancellationToken ct = default)
+        => SaveDraftAsync(request, null, ct);
+
+    private async Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteRequest request, string? rawContent, CancellationToken ct)
     {
         var saveResponse = new DailyNoteSaveResponse();
 
@@ -145,7 +148,10 @@ public class DailyNoteService : IDailyNoteService
         }
 
         var contentJson = SerializeStoredDailyContent(request.Content, request.DateOfService);
-        var dimensionErrors = ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, contentJson);
+        var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_db, note, contentJson, ct);
+        IReadOnlyList<string> dimensionErrors = rawContent is null ? [] : ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, rawContent, savedGrades);
+        if (dimensionErrors.Count == 0)
+            dimensionErrors = ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, contentJson, savedGrades);
         if (dimensionErrors.Count > 0)
         {
             saveResponse.IsValid = false; saveResponse.Errors = dimensionErrors.ToList(); return saveResponse;
@@ -311,12 +317,15 @@ public class DailyNoteService : IDailyNoteService
     public Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteJsonRequest request, CancellationToken ct = default)
     {
         var content = request.Content;
+        string? rawWorkspace = null;
         if (content.ValueKind == JsonValueKind.Object)
         {
-            var errors = ObjectiveMetricDimensions.ValidateJsonRevision(null, content.GetRawText());
-            if (errors.Count > 0)
-                return Task.FromResult(new DailyNoteSaveResponse { IsValid = false, Errors = errors.ToList() });
-
+            if (content.EnumerateObject().Any(p => p.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase)))
+            {
+                rawWorkspace = content.GetRawText();
+                if (ObjectiveMetricDimensions.HasInvalidMeasurementList(rawWorkspace))
+                    return Task.FromResult(new DailyNoteSaveResponse { IsValid = false, Errors = ["Supply a valid measurements list."] });
+            }
             // The public Daily contract names the list objectiveMeasures instead of metrics.
             var hasVersion = content.EnumerateObject().Any(p => p.Name.Equals("measurementSchemaVersion", StringComparison.OrdinalIgnoreCase)
                 && p.Value.ValueKind != JsonValueKind.Null);
@@ -339,7 +348,7 @@ public class DailyNoteService : IDailyNoteService
             DateOfService = request.DateOfService,
             Content = daily,
             Override = request.Override
-        }, ct);
+        }, rawWorkspace, ct);
     }
 
     public async Task<DailyNoteResponse?> GetByIdAsync(Guid noteId, CancellationToken ct = default)
@@ -1039,7 +1048,8 @@ public class DailyNoteService : IDailyNoteService
 
     private static ObjectiveMeasureEntryDto? MapObjectiveMetric(ObjectiveMetricInputV2 metric)
     {
-        if (!metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
+        if (!GradedObservations.IsUnclassified(metric) && !GradedObservations.IsGraded(metric.MetricType) &&
+            !metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
         {
             return null;
         }
@@ -1049,6 +1059,7 @@ public class DailyNoteService : IDailyNoteService
             MeasureType = metric.MetricType switch
             {
                 MetricType.MMT => (int)ObjectiveMeasureType.MMT,
+                MetricType.JointMobility => (int)ObjectiveMeasureType.JointMobility,
                 MetricType.ROM => (int)ObjectiveMeasureType.ROM,
                 MetricType.Girth => (int)ObjectiveMeasureType.Girth,
                 _ => (int)ObjectiveMeasureType.Other
@@ -1060,7 +1071,7 @@ public class DailyNoteService : IDailyNoteService
             Unit = metric.Unit,
             ReferenceDocumentPath = metric.ReferenceDocumentPath,
             ReferenceVersion = metric.ReferenceVersion,
-            Specificity = string.IsNullOrWhiteSpace(metric.Name) ? null : metric.Name,
+            Specificity = metric.Name,
             Value = metric.Value,
             IsWithinNormalLimits = metric.IsWithinNormalLimits,
             BaselineValue = metric.PreviousValue,
@@ -1070,7 +1081,8 @@ public class DailyNoteService : IDailyNoteService
 
     private static ObjectiveMetricInputV2? MapObjectiveMetric(ObjectiveMeasureEntryDto metric)
     {
-        if (!metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
+        if (metric.MeasureType is not ((int)ObjectiveMeasureType.MMT or (int)ObjectiveMeasureType.JointMobility or (int)ObjectiveMeasureType.Other) &&
+            !metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
         {
             return null;
         }
@@ -1089,6 +1101,7 @@ public class DailyNoteService : IDailyNoteService
             MetricType = metric.MeasureType switch
             {
                 (int)ObjectiveMeasureType.MMT => MetricType.MMT,
+                (int)ObjectiveMeasureType.JointMobility => MetricType.JointMobility,
                 (int)ObjectiveMeasureType.ROM => MetricType.ROM,
                 (int)ObjectiveMeasureType.Girth => MetricType.Girth,
                 _ => MetricType.Other

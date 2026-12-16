@@ -492,7 +492,7 @@ public sealed class NoteWorkspacePayloadMapperTests
     }
 
     [Theory]
-    [InlineData(MetricType.MMT, BodyPart.Other, null, BodyPart.Knee)]
+    [InlineData(MetricType.MMT, BodyPart.Other, null, BodyPart.Other)]
     [InlineData(MetricType.MMT, BodyPart.Shoulder, "Shoulder", BodyPart.Shoulder)]
     [InlineData(MetricType.ROM, BodyPart.Other, "Other", BodyPart.Other)]
     public void LegacyMetricRegion_LoadsAndSavesThroughTheEditor(MetricType type, BodyPart region, string? editorRegion, BodyPart savedRegion)
@@ -637,9 +637,9 @@ public sealed class NoteWorkspacePayloadMapperTests
 
         var metric = Assert.Single(result.Objective.Metrics);
         Assert.Equal(MetricType.MMT, metric.MetricType);
-        Assert.Equal("MMT", metric.Name);
+        Assert.Equal(string.Empty, metric.Name);
         Assert.Equal(string.Empty, metric.Value);
-        Assert.Equal(BodyPart.Knee, metric.BodyPart);
+        Assert.Equal(BodyPart.Other, metric.BodyPart);
     }
 
     [Fact]

@@ -212,8 +212,9 @@ public sealed class NoteWriteService(
 
         DailyQuestionnaireDefinition.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
         ProgressActivityTracking.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
+        var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(db, note, request.ContentJson ?? note.ContentJson, ct);
         if (request.ContentJson is not null)
-            ObjectiveMetricDimensions.EnsureValidJsonRevision(null, request.ContentJson);
+            ObjectiveMetricDimensions.EnsureValidJsonRevision(note.ContentJson, request.ContentJson, savedGrades);
         var effectiveDateOfService = request.DateOfService ?? note.DateOfService;
         var normalizedContentJson = NormalizeContentJson(
             note.NoteType,
@@ -224,7 +225,7 @@ public sealed class NoteWriteService(
         normalizedContentJson = await ProgressActivityWriteValidator.PrepareJsonAsync(db, note, note.PatientId, note.Id, normalizedContentJson, ct);
         DailyOutcomeWriteValidator.Validate(note.NoteType, note, normalizedContentJson);
         normalizedContentJson = await IntakeOutcomeProjection.PrepareJsonAsync(db, note, note.PatientId, note.Id, note.ClinicId, normalizedContentJson, ct);
-        ObjectiveMetricDimensions.EnsureValidJsonRevision(note.ContentJson, normalizedContentJson);
+        ObjectiveMetricDimensions.EnsureValidJsonRevision(note.ContentJson, normalizedContentJson, savedGrades);
         var isDryNeedling = IsDryNeedlingContent(
             note.NoteType,
             note.IsReEvaluation,

@@ -136,6 +136,7 @@ public static class PdfEndpoints
         var noteData = new NoteExportDto
         {
             StoredRomMetrics = await ObjectiveMetricPersistence.ReadLegacyRomForExportAsync(dbContext, note.Id, note.ContentJson),
+            StoredLegacyGrades = await ObjectiveMetricPersistence.ReadLegacyGradesForExportAsync(dbContext, note.Id, note.ContentJson),
             NoteId = note.Id,
             IsAddendum = note.IsAddendum,
             ParentNoteId = note.ParentNoteId,

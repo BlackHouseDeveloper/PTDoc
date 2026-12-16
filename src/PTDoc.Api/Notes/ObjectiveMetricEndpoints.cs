@@ -164,6 +164,7 @@ public static class ObjectiveMetricEndpoints
         if (metric is null)
             return Results.NotFound(new { error = $"Metric {metricId} not found on note {noteId}." });
 
+        var savedRow = ObjectiveMetricInputV2.FromMetric(metric);
         var original = ObjectiveMetricResponse.FromMetric(metric);
         if (request.BodyPart is not null)
             metric.BodyPart = request.BodyPart.Value;
@@ -192,7 +193,7 @@ public static class ObjectiveMetricEndpoints
 
         var jsonError = await UpdateMeasurementJsonAsync(db, note, original, metric, cancellationToken);
         if (jsonError is not null) return jsonError;
-        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)]);
+        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)], [savedRow]);
         if (errors.Count > 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
 
@@ -239,6 +240,9 @@ public static class ObjectiveMetricEndpoints
 
         if (metric is null)
             return Results.NotFound(new { error = $"Metric {metricId} not found on note {noteId}." });
+
+        if (GradedObservations.IsUnclassified(ObjectiveMetricInputV2.FromMetric(metric)))
+            return Results.Conflict(new { error = "Preserve the original unclassified observation." });
 
         var jsonError = await UpdateMeasurementJsonAsync(db, note, ObjectiveMetricResponse.FromMetric(metric), null, cancellationToken);
         if (jsonError is not null) return jsonError;

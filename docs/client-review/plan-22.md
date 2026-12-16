@@ -1,0 +1,204 @@
+# Plan 22 — Separate MMT and joint-mobility grades
+
+[PR #178](https://github.com/BlackHouseDeveloper/PTDoc/pull/178) targets `main` from `codex/plan-22-mmt-joint-mobility`. R056 calls for distinct grading. R065 reuses ROM selections for strength observations. [Source plan](source/implementation-plan.md#pr-22-separate-mmt-from-joint-mobility-and-reuse-rom-movement-selections) · [Requirement ledger](source/requirement-ledger.json)
+
+## Implementation
+
+Plan 21 landed in `38c84154` via [#177](https://github.com/BlackHouseDeveloper/PTDoc/pull/177). The reconstruction applies the two Plan 22 changes after `d4f9a688`. The local and remote Plan 22 ranges had the same aggregate patch ID. The merger of the original Plan 21 branch is complete.
+
+- The shared editor seeds empty MMT rows by movement, region and side. Active and passive ROM share the strength row. The current editor row ID identifies each pending grade edit or individual joint removal.
+- The workspace metric enum adds `JointMobility = 5`. The Daily API retains its own `JointMobility = 3` value and maps explicitly in both directions. The measurement schema marker stays at 2 after removing the final graded row.
+- Grade validation runs against the original note before normalization and storage. Historical MMT and Other rows retain their recorded data and multiplicity. Workspace, generic, Daily and offline writes preserve their existing note-access, signing and concurrency rules.
+- Separate signing-review and export sections display side-specific grades. Exports retain normal-limits status, previous grades and source information. The original Plan 21 migrations already provide the storage fields for SQLite, SQL Server and PostgreSQL.
+
+## Review findings
+
+All five threads were open at the captured PR head `b96b0d36`. The one submitted review repeats those findings. GitHub returned zero conversation comments.
+
+| Finding | Local change and regression |
+| --- | --- |
+| [Grade identity validation](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391033) | Compare unclassified entries against saved observations, including duplicates. Reject new or modified unidentified MMT and incompatible values. Exercise direct, workspace, generic and offline writes. |
+| [Daily API mapping](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391128) | Round-trip both enums, grades, sides, previous values and source through the Daily DTO, JSON and typed storage. |
+| [Exported normal-limits status](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391225) | Retain the recorded status and provenance in the clinical hierarchy. Cover structured and historical observations and the Daily PDF. |
+| [Signing review](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391284) | Show separate summaries for strength, joint mobility and unclassified entries. Cover distinct sides and an unsided spine assessment. |
+| [Joint removal](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391346) | Remove one editable joint row by editor ID. Exercise stale events, save/reload and preservation of sibling grades. |
+
+## Development specification
+
+### User Problem
+
+Combined strength and joint-mobility controls obscure different measurement meanings and force duplicate movement selection.
+
+### Confirmed Requirement
+
+Give MMT and joint mobility separate sections/grades; seed MMT movement selections from ROM-selected movements, preserving applicable side comparisons. Joint mobility also preserves the requested applicable left/right distinction; the spine exception applies to artificial sides.
+
+### Expected Behavior
+
+MMT and joint mobility retain distinct values and grading choices. Selecting a ROM movement makes its corresponding MMT choice available without copying degrees into strength grades.
+
+### Scope
+
+Separate editor/serialization semantics, selection synchronization and legacy compatibility.
+
+### Out of Scope
+
+Copying ROM numbers, inventing conversion formulas or automatically deleting clinician-entered MMT when ROM selection changes.
+
+### Implementation Guidance
+
+share movement IDs and map selection only. The runtime catalog supplies separate MMT and joint-mobility choices. Preserve independent observations and typed/JSON mapping; no new grade definitions are required for this slice.
+
+### Data and Migration Considerations
+
+Legacy combined entries need explicit classification or retained legacy display; ambiguous values must not be guessed into one category.
+
+### Security and Privacy Considerations
+
+enforce metric-kind validation and note ownership server-side, including offline/sync replay.
+
+### Acceptance Criteria
+
+- [x] **AC1:** Given ROM movement selection, when MMT opens, then corresponding movement choices are seeded with empty strength values.
+- [x] **AC2:** Given an entered MMT grade and ROM degrees, when saving/reloading, then each retains its own type and value.
+- [x] **AC3:** Given a joint-mobility grade, when editing MMT, then joint-specific grades are unavailable in MMT and vice versa.
+- [x] **AC4:** Given a removed ROM selection with existing MMT data, when selections refresh, then that clinical value is not silently erased.
+- [x] **AC5:** Given a paired joint-mobility assessment, when left/right values are entered, then both remain distinct after reload; spine is not forced into artificial paired sides.
+
+### Rollout and Regression Risks
+
+Combined historical records may be ambiguous. Preserve them with explicit legacy rendering until classified.
+
+## Historical evidence
+
+The former stack reported 203 and later 217 focused tests, a Web Debug build, synthetic browser checks and 15 passing GitHub checks at `0dfa6f24`. Those results predate the merged ROM foundation and the five review fixes.
+
+## Verification handoff
+
+The reconstructed branch passed whitespace and syntax inspection. Playwright discovery lists one Chromium case at each of 390, 768 and 1440 px. The Release build passed. The isolated Release recheck passed all six cases. The focused Release suite passed all 649 tests. The full Debug suite passed 3,695 tests with zero failures and skipped three PostgreSQL-specific cases. The Release Core CI TRX recorded 3,103 passes with zero failures or skips. The Release category runs passed 82 RBAC, 89 Tenancy, 132 OfflineSync and 132 Compliance tests. All eight source projects passed formatting. The test-project format gate reported 28 whitespace diagnostics across six test files. After correcting the line breaks, the test-project format recheck passed. SQLite showed no model drift, applied migrations and passed both applicable smoke tests. Three PostgreSQL-only cases were skipped. The SQL Server and PostgreSQL migration rehearsals subsequently passed. SQL Server passed its two applicable smoke tests and PostgreSQL passed all five. The final Chromium run passed all three widths (390, 768 and 1440 px) in 22.5 seconds. It covered save/reload, typed and JSON values, ROM removal, keyboard edits, autosave focus, signing review and read-only behavior. The commands below reproduce the local checks. See the PR checks for published-head CI. Native device installation and assistive-technology acceptance have separate evidence requirements.
+
+### Release build, regressions and formatting
+
+The initial macOS arm64 restore hit a `SIGBUS` in CoreCLR 8.0.23 under SDK 8.0.417. The retry completed restore and the Release build. The focused suite passed 647 of 648 tests. That run did not save its failed assertion. A separate Debug run passed 3,691 tests, failed three and skipped three PostgreSQL cases. One bUnit test dispatched input to a discarded handler after removing a joint. The revised regression queues the real editor callbacks and delivers the edit after removal. The overlapping-sync test and empty-PIN login test also failed around the HTTP timeout interval. The serialized Release recheck recorded six passes in `pr178-recheck.trx`: both queued-edit tests, the overlapping-sync test and all three invalid-PIN cases. The subsequent 649-case focused Release pass is recorded in `tests/PTDoc.Tests/TestResults/pr178-focused.trx`.
+
+```bash
+(
+  set -e
+  cd "$(git rev-parse --show-toplevel)"
+  export Jwt__SigningKey="$(openssl rand -hex 32)"
+  export IntakeInvite__SigningKey="$(openssl rand -hex 32)"
+  tests=tests/PTDoc.Tests/PTDoc.Tests.csproj
+  dotnet restore "$tests" --disable-build-servers --disable-parallel -m:1 -p:BuildInParallel=false --verbosity normal
+  dotnet build "$tests" --no-restore --configuration Release
+  dotnet test "$tests" --no-build -c Release --verbosity normal \
+    --results-directory tests/PTDoc.Tests/TestResults --logger 'trx;LogFileName=pr178-focused.trx' \
+    --filter 'FullyQualifiedName~GradedObservation|FullyQualifiedName~SoapReviewPageTests|FullyQualifiedName~ObjectiveMetric|FullyQualifiedName~RomMetricEndpointTests|FullyQualifiedName~RomObservationEditorTests|FullyQualifiedName~StructuredWorkspaceEditorsTests|FullyQualifiedName~NoteWorkspacePayloadMapperTests|FullyQualifiedName~NoteWorkspaceApiServiceTests|FullyQualifiedName~NoteWorkspaceV2ServiceTests|FullyQualifiedName~NoteWorkspacePageTests|FullyQualifiedName~NoteWriteServiceNormalizationTests|FullyQualifiedName~DailyNoteServiceTests|FullyQualifiedName~PdfIntegrationTests|FullyQualifiedName~SyncClientProtocolTests|FullyQualifiedName~LocalSyncOrchestratorTests|FullyQualifiedName~HashServiceTests|FullyQualifiedName~SignatureServiceTests|FullyQualifiedName~NoteHandoff|FullyQualifiedName~EncounterIntake|FullyQualifiedName~IntakeOutcome' \
+    -- xUnit.ParallelizeTestCollections=false
+  results_dir=$(mktemp -d "${TMPDIR:-/tmp}/ptdoc-pr178-coreci.XXXXXX")
+  echo "CoreCi results directory: $results_dir"
+  dotnet test "$tests" --no-build -c Release --filter 'Category=CoreCi' --verbosity normal \
+    --results-directory "$results_dir" --logger 'trx;LogFileName=coreci.trx' \
+    -- xUnit.ParallelizeTestCollections=false
+  for category in RBAC Tenancy OfflineSync Compliance; do
+    dotnet test "$tests" --no-build -c Release --filter "Category=$category" --verbosity normal -- xUnit.ParallelizeTestCollections=false
+  done
+  for owner in Core Application Infrastructure Api UI Infrastructure.Migrations.Sqlite Infrastructure.Migrations.SqlServer Infrastructure.Migrations.Postgres; do
+    dotnet format "src/PTDoc.$owner/PTDoc.$owner.csproj" --verify-no-changes --verbosity diagnostic
+  done
+  dotnet format "$tests" --verify-no-changes --verbosity diagnostic
+)
+```
+
+Expected results are a successful Release build, passing focused and category tests, a nonempty Core CI result, and a clean format check in each listed project.
+
+### Disposable database verification
+
+The Bash block below uses the merged Plan 21 migration rehearsal with a temporary SQLite database and disposable SQL Server and PostgreSQL containers. Run it with Docker available and the Release build above complete. Expected results are no model drift, successful migration application, and a passing provider smoke suite for each provider.
+
+```bash
+(
+  set -eu
+  cd "$(git rev-parse --show-toplevel)"
+  dotnet tool restore
+  export Jwt__SigningKey="$(openssl rand -hex 32)"
+  export IntakeInvite__SigningKey="$(openssl rand -hex 32)"
+  export PTDoc_DB_PATH="$(mktemp -d)/rom-cycle.db"
+  tests=tests/PTDoc.Tests/PTDoc.Tests.csproj
+  pw="Qa1_$(openssl rand -hex 18)"
+  case "${PTDOC_VERIFY_PROVIDERS:-all}" in
+    all) providers=(sqlite sqlserver postgres) ;;
+    sqlite) providers=(sqlite) ;;
+    servers) providers=(sqlserver postgres) ;;
+    *) echo 'Choose all, sqlite or servers.' >&2; exit 2 ;;
+  esac
+  sql_id=''
+  pg_id=''
+  trap 'if [ -n "$pg_id" ]; then docker rm -f "$pg_id" >/dev/null; fi; if [ -n "$sql_id" ]; then docker rm -f "$sql_id" >/dev/null; fi' EXIT
+  sqlcmd() { docker exec -e SQLCMDPASSWORD="$pw" "$sql_id" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"; }
+  for provider in "${providers[@]}"; do
+    export EF_PROVIDER="$provider" DB_PROVIDER="$provider"
+    unset CI_DB_MIGRATIONS_ALREADY_APPLIED
+    echo "Verifying $provider"
+    case "$provider" in
+      sqlite)
+        assembly=Sqlite
+        conn="Data Source=$PTDoc_DB_PATH"
+        ;;
+      sqlserver)
+        docker info --format '{{.ServerVersion}}'
+        assembly=SqlServer
+        sql_id=$(docker run --rm -d --platform linux/amd64 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$pw" \
+          -p 127.0.0.1::1433 mcr.microsoft.com/mssql/server:2022-latest)
+        for attempt in {1..90}; do
+          if sqlcmd 'SELECT 1' >/dev/null 2>&1; then break; fi
+          sleep 2
+        done
+        sqlcmd 'CREATE DATABASE rom_qa'
+        sqlcmd 'ALTER DATABASE rom_qa SET READ_COMMITTED_SNAPSHOT ON'
+        sql_port=$(docker port "$sql_id" 1433/tcp | cut -d: -f2)
+        conn="Server=127.0.0.1,$sql_port;Database=rom_qa;User Id=sa;Password=$pw;TrustServerCertificate=True"
+        ;;
+      postgres)
+        assembly=Postgres
+        pg_id=$(docker run --rm -d -e POSTGRES_USER=ptdoc_ci -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=rom_qa \
+          -p 127.0.0.1::5432 postgres:16-alpine)
+        for attempt in {1..60}; do
+          if docker exec "$pg_id" pg_isready -U ptdoc_ci -d rom_qa >/dev/null; then break; fi
+          sleep 1
+        done
+        pg_port=$(docker port "$pg_id" 5432/tcp | cut -d: -f2)
+        conn="Host=127.0.0.1;Port=$pg_port;Database=rom_qa;Username=ptdoc_ci;Password=$pw"
+        ;;
+    esac
+    export ConnectionStrings__DefaultConnection="$conn" Database__ConnectionString="$conn"
+    ef() { dotnet tool run dotnet-ef "$@" -p "src/PTDoc.Infrastructure.Migrations.$assembly" -s src/PTDoc.Api --context PTDoc.Infrastructure.Data.ApplicationDbContext --no-build --configuration Release; }
+    ef migrations has-pending-model-changes
+    ef database update
+    if [ "$provider" != sqlite ]; then export CI_DB_MIGRATIONS_ALREADY_APPLIED=true; fi
+    dotnet test "$tests" --no-build -c Release --filter 'Category=DatabaseProvider' --verbosity normal
+  done
+)
+```
+
+### Synthetic browser verification
+
+The harness copies the committed development fixture and uses local Debug hosts. Enter the local fixture PIN at the hidden prompt. At each width the test verifies independent current/prior grades, ROM removal, a keyboard-triggered joint removal, autosave focus, signing review, exact values in JSON and typed rows, and the signed fixture. Expect three passing Chromium cases, zero failures or skips, and no horizontal overflow.
+
+```bash
+(
+  set -e
+  cd "$(git rev-parse --show-toplevel)"
+  dotnet build src/PTDoc.Api/PTDoc.Api.csproj -c Debug
+  dotnet build src/PTDoc.Web/PTDoc.Web.csproj -c Debug
+  export PTDOC_LIVE_SOURCE_DB="$(mktemp -d)/synthetic-seed.db"
+  git show HEAD:src/PTDoc.Api/PTDoc.db > "$PTDOC_LIVE_SOURCE_DB"
+  cd tests/PTDoc.Web.UiQa
+  npm ci
+  npm run install:browsers
+  printf 'Seeded local PT PIN (input hidden): ' >/dev/tty
+  IFS= read -rs PTDOC_UI_QA_PIN </dev/tty
+  printf '\n' >/dev/tty
+  export PTDOC_UI_QA_PIN
+  PTDOC_UI_QA_REQUIRE_FULL_FIXTURES=false npm run test:branch-live-unblock -- --grep 'Plan 22 grading' --workers=1 --headed
+)
+```

@@ -320,7 +320,8 @@ public sealed class NoteWorkspaceV2Service(
         {
             interventionErrors.Add(ex.Message);
         }
-        interventionErrors.AddRange(ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, proposedJson));
+        interventionErrors.AddRange(ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, proposedJson,
+            note?.ObjectiveMetrics.Select(ObjectiveMetricInputV2.FromMetric)));
         if (interventionErrors.Count > 0)
         {
             return new NoteWorkspaceV2SaveResponse
