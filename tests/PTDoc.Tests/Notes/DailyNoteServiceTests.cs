@@ -1292,6 +1292,105 @@ public class DailyNoteServiceTests : IDisposable
         Assert.Equal(original, (await _db.ClinicalNotes.AsNoTracking().SingleAsync(n => n.Id == note.Id)).ContentJson);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(2)]
+    public async Task ExplicitDailyOtherRemainsEditableAndRemovableAfterReload(int? schemaVersion)
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        request.Content.MeasurementSchemaVersion = schemaVersion;
+        request.Content.ObjectiveMeasures =
+        [
+            new() { MeasureType = (int)ObjectiveMeasureType.Other, Specificity = "Observation", Value = "first" }
+        ];
+        var created = await _service.SaveDraftAsync(request);
+        Assert.True(created.IsValid, string.Join("; ", created.Errors));
+        var id = created.DailyNote!.NoteId;
+
+        var read = (await _service.GetByIdAsync(id))!;
+        Assert.Single(read.Content.ObjectiveMeasures).Value = "revised";
+        request.Content = read.Content;
+        var edited = await _service.SaveDraftAsync(new SaveDailyNoteJsonRequest
+        {
+            PatientId = patient.Id,
+            DateOfService = request.DateOfService,
+            Content = JsonSerializer.SerializeToElement(request.Content)
+        });
+        Assert.True(edited.IsValid, string.Join("; ", edited.Errors));
+        read = (await _service.GetByIdAsync(id))!;
+        Assert.Equal("revised", Assert.Single(read.Content.ObjectiveMeasures).Value);
+        if (schemaVersion.HasValue)
+            Assert.Equal("revised", (await _db.ObjectiveMetrics.AsNoTracking().SingleAsync(row => row.NoteId == id)).Value);
+        read.Content.ObjectiveMeasures.Clear();
+        request.Content = read.Content;
+        var removed = await _service.SaveDraftAsync(request);
+        Assert.True(removed.IsValid, string.Join("; ", removed.Errors));
+        Assert.Empty((await _service.GetByIdAsync(id))!.Content.ObjectiveMeasures);
+        Assert.False(await _db.ObjectiveMetrics.AnyAsync(row => row.NoteId == id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DailyCannotRedesignateOrRemoveAHistoricalOtherAlongsideANewOne(bool legacyDailyJson)
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        var created = await _service.SaveDraftAsync(request);
+        Assert.True(created.IsValid, string.Join("; ", created.Errors));
+        var noteId = created.DailyNote!.NoteId;
+        var note = await _db.ClinicalNotes.SingleAsync(n => n.Id == noteId);
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var payload = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(note.ContentJson, json)!;
+        payload.Objective.Metrics = [new() { MetricType = MetricType.Other, Name = "Original", Value = "archived" }];
+        request.Content.ObjectiveMeasures = [new() { MeasureType = (int)ObjectiveMeasureType.Other, Specificity = "Original", Value = "archived" }];
+        note.ContentJson = legacyDailyJson
+            ? JsonSerializer.Serialize(new { objectiveMeasures = request.Content.ObjectiveMeasures }, json)
+            : JsonSerializer.Serialize(payload, json);
+        await _db.SaveChangesAsync();
+
+        // A Daily client echoes the original row without workspace-only metadata.
+        request.Content.ObjectiveMeasures.Add(new() { MeasureType = (int)ObjectiveMeasureType.Other, Value = "new" });
+        var saved = await _service.SaveDraftAsync(request);
+        Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
+        var stored = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(note.ContentJson, json)!.Objective.Metrics;
+        Assert.False(stored.Single(row => row.Value == "archived").IsAuthoredOther);
+        Assert.True(stored.Single(row => row.Value == "new").IsAuthoredOther);
+        request.Content.ObjectiveMeasures.RemoveAll(row => row.Value == "archived");
+        Assert.False((await _service.SaveDraftAsync(request)).IsValid);
+    }
+
+    [Fact]
+    public async Task LegacyDailyUpgradePreservesTypedOnlyOtherWithoutDoubleCountingSharedRows()
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        var created = await _service.SaveDraftAsync(request);
+        var noteId = created.DailyNote!.NoteId;
+        var note = await _db.ClinicalNotes.SingleAsync(n => n.Id == noteId);
+        request.Content.ObjectiveMeasures = [Other("shared")];
+        note.ContentJson = JsonSerializer.Serialize(new { objectiveMeasures = request.Content.ObjectiveMeasures });
+        foreach (var value in new[] { "shared", "typed only" })
+            _db.ObjectiveMetrics.Add(new ObjectiveMetric { NoteId = noteId, BodyPart = BodyPart.Other, MetricType = MetricType.Other, Value = value });
+        await _db.SaveChangesAsync();
+
+        request.Content.MeasurementSchemaVersion = 2;
+        request.Content.ObjectiveMeasures.Add(Other("new"));
+        var incomplete = await _service.SaveDraftAsync(request);
+        Assert.False(incomplete.IsValid);
+        Assert.Equal(2, await _db.ObjectiveMetrics.CountAsync(row => row.NoteId == noteId));
+
+        request.Content.ObjectiveMeasures.Add(Other("typed only"));
+        var complete = await _service.SaveDraftAsync(request);
+        Assert.True(complete.IsValid, string.Join("; ", complete.Errors));
+        var rows = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(note.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Objective.Metrics;
+        Assert.Equal("new", Assert.Single(rows, row => row.IsAuthoredOther).Value);
+        Assert.Equal(new[] { "shared", "typed only" }, rows.Where(row => !row.IsAuthoredOther).Select(row => row.Value));
+
+        static ObjectiveMeasureEntryDto Other(string value) => new() { MeasureType = (int)ObjectiveMeasureType.Other, Value = value };
+    }
+
     [Fact]
     public async Task GradedDailyReadAndSavePreserveBothEnumsGradesAndProvenanceInJsonAndTypedRows()
     {

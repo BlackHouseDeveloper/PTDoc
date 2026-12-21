@@ -48,6 +48,7 @@ public abstract class ObjectiveEditorRow
 
 public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
 {
+    public bool IsAuthoredOther { get; set; }
     public string? MovementId { get; set; }
     public RomMotionMode? MotionMode { get; set; }
     public string? ReferenceDocumentPath { get; set; }

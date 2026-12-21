@@ -139,16 +139,31 @@ public class DailyNoteService : IDailyNoteService
                 n.SignedUtc == null,
                 ct);
 
-        if (note is not null && TryDeserializeWorkspacePayload(note.ContentJson, out var existingWorkspace)
-            && (existingWorkspace?.DailyTreatment?.Questionnaire is not null || existingWorkspace?.IntakeOutcomes is not null))
+        TryDeserializeWorkspacePayload(note?.ContentJson, out var existingWorkspace);
+        if (existingWorkspace?.DailyTreatment?.Questionnaire is not null || existingWorkspace?.IntakeOutcomes is not null)
         {
             saveResponse.IsValid = false;
             saveResponse.Errors = ["Open the note workspace to preserve the versioned questionnaire or submitted intake outcome evidence."];
             return saveResponse;
         }
 
-        var contentJson = SerializeStoredDailyContent(request.Content, request.DateOfService);
-        var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_db, note, contentJson, ct);
+        var workspace = MapDailyRequestContentToWorkspacePayload(request.Content, request.DateOfService);
+        var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_db, note,
+            JsonSerializer.Serialize(workspace, _json), ct);
+        if (existingWorkspace is null && note is not null && TryReadLegacyDailyMeasures(note.ContentJson) is { Count: > 0 } legacy)
+        {
+            // A legacy Daily note can have observations in either store. Count matching copies only once.
+            var unmatched = legacy.Select(row => JsonSerializer.Serialize(row, _json)).ToList();
+            foreach (var stored in savedGrades)
+            {
+                if (!unmatched.Remove(JsonSerializer.Serialize(stored, _json)))
+                    legacy.Add(stored);
+            }
+            savedGrades = legacy;
+        }
+        var savedMetrics = existingWorkspace?.Objective?.Metrics;
+        PreserveHistoricalOtherRows(workspace.Objective.Metrics, savedMetrics is { Count: > 0 } ? savedMetrics : savedGrades);
+        var contentJson = JsonSerializer.Serialize(workspace, _json);
         IReadOnlyList<string> dimensionErrors = rawContent is null ? [] : ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, rawContent, savedGrades);
         if (dimensionErrors.Count == 0)
             dimensionErrors = ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, contentJson, savedGrades);
@@ -720,6 +735,40 @@ public class DailyNoteService : IDailyNoteService
             ct);
     }
 
+    private static List<ObjectiveMetricInputV2>? TryReadLegacyDailyMeasures(string contentJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(contentJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            var measures = doc.RootElement.EnumerateObject()
+                .LastOrDefault(p => p.Name.Equals("objectiveMeasures", StringComparison.OrdinalIgnoreCase)).Value;
+            if (measures.ValueKind != JsonValueKind.Array) return null;
+            var rows = measures.Deserialize<List<ObjectiveMeasureEntryDto?>>(_json)?.OfType<ObjectiveMeasureEntryDto>()
+                .Select(MapObjectiveMetric).OfType<ObjectiveMetricInputV2>().ToList();
+            if (rows is not null)
+                foreach (var row in rows) row.IsAuthoredOther = false;
+            return rows;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static void PreserveHistoricalOtherRows(IEnumerable<ObjectiveMetricInputV2> incoming,
+        IEnumerable<ObjectiveMetricInputV2> saved)
+    {
+        // The Daily DTO cannot distinguish an old Other row from an identical new one.
+        var historical = saved.Where(row => row.MetricType == MetricType.Other && !row.IsAuthoredOther)
+            .Select(row => JsonSerializer.Serialize(row, _json)).ToList();
+        if (historical.Count == 0) return;
+        foreach (var row in incoming.Where(row => row.MetricType == MetricType.Other).OrderBy(row => row.IsAuthoredOther))
+        {
+            var explicitlyAuthored = row.IsAuthoredOther;
+            row.IsAuthoredOther = false;
+            var matched = historical.Remove(JsonSerializer.Serialize(row, _json));
+            row.IsAuthoredOther = explicitlyAuthored && !matched;
+        }
+    }
+
     private static DailyNoteContentDto DeserializeStoredDailyContent(string? contentJson, DateTime dateOfService)
     {
         var normalizedContentJson = NoteWriteService.NormalizeContentJson(
@@ -774,9 +823,6 @@ public class DailyNoteService : IDailyNoteService
             return new DailyNoteContentDto();
         }
     }
-
-    private static string SerializeStoredDailyContent(DailyNoteContentDto content, DateTime dateOfService)
-        => JsonSerializer.Serialize(MapDailyRequestContentToWorkspacePayload(content, dateOfService), _json);
 
     private async Task<Dictionary<Guid, List<TreatmentTaxonomySelectionDto>>> LoadTreatmentTaxonomySelectionsByNoteIdAsync(
         IEnumerable<Guid> noteIds,
@@ -1056,6 +1102,7 @@ public class DailyNoteService : IDailyNoteService
 
         return new ObjectiveMeasureEntryDto
         {
+            AuthoredOtherFromWorkspace = metric.IsAuthoredOther,
             MeasureType = metric.MetricType switch
             {
                 MetricType.MMT => (int)ObjectiveMeasureType.MMT,
@@ -1089,6 +1136,7 @@ public class DailyNoteService : IDailyNoteService
 
         return new ObjectiveMetricInputV2
         {
+            IsAuthoredOther = metric.MeasureType == (int)ObjectiveMeasureType.Other && metric.AuthoredOtherFromWorkspace != false,
             Name = metric.Specificity ?? string.Empty,
             MovementId = metric.MovementId,
             MotionMode = metric.MotionMode,

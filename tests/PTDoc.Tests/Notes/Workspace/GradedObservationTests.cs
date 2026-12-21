@@ -85,6 +85,20 @@ public sealed class GradedObservationTests
     }
 
     [Fact]
+    public void AnAuthoredOtherMarkerCannotReclassifyAnExistingHistoricalRow()
+    {
+        var row = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, Value = "archived" };
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = 2, Metrics = [row] } };
+        var original = JsonSerializer.Serialize(payload);
+        row.IsAuthoredOther = true;
+        var authored = JsonSerializer.Serialize(payload);
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(original, authored));
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(authored, original));
+        payload.Objective.Metrics.Clear();
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(original, JsonSerializer.Serialize(payload)));
+    }
+
+    [Fact]
     public void RemovingTheLastStructuredRowRequiresAVersionTwoWriter()
     {
         var joint = GradedObservations.New(BodyPart.Cervical, MetricType.JointMobility, "joint:1", "Accessory", null);
@@ -110,15 +124,19 @@ public sealed class GradedObservationTests
         mmt.IsWithinNormalLimits = true;
         mmt.PreviousValue = GradedObservations.Grades(MetricType.MMT)[6];
         var legacy = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, Name = "Historical combined", Value = "old ambiguous grade" };
-        var payload = new NoteWorkspaceV2Payload { Objective = new() { Metrics = [mmt, joint, legacy] } };
+        var authored = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, IsAuthoredOther = true, Name = "Timed task", Value = "20" };
+        var direct = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:extension", null, "Left");
+        direct.Value = mmt.Value;
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { Metrics = [mmt, joint, legacy, authored, direct] } };
         var mapper = new NoteWorkspacePayloadMapper(new IntakeReferenceDataCatalogService(), new OutcomeMeasureRegistry());
         var back = mapper.MapToV2Payload(mapper.MapToUiPayload(payload), NoteType.Evaluation);
-        Assert.Equal(2, back.Objective.MeasurementSchemaVersion); Assert.Equal(3, back.Objective.Metrics.Count);
+        Assert.Equal(2, back.Objective.MeasurementSchemaVersion); Assert.Equal(5, back.Objective.Metrics.Count);
+        Assert.True(back.Objective.Metrics[3].IsAuthoredOther);
         Assert.Equal(mmt.Value, back.Objective.Metrics[0].Value); Assert.Equal(joint.Value, back.Objective.Metrics[1].Value);
         Assert.Equal(MetricType.JointMobility, back.Objective.Metrics[1].MetricType); Assert.Equal("Right", back.Objective.Metrics[1].Side); Assert.Equal("old ambiguous grade", back.Objective.Metrics[2].Value);
         var export = new ClinicalDocumentHierarchyBuilder(new IntakeReferenceDataCatalogService()).Build(new NoteExportDto { NoteType = noteType, ContentJson = JsonSerializer.Serialize(back) });
         var text = JsonSerializer.Serialize(export, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         foreach (var value in new[] { "Manual Muscle Testing Table", "Joint Mobility Table", "Flexion", "Accessory", "Left", "Right", mmt.Value, joint.Value, mmt.PreviousValue!, mmt.ReferenceDocumentPath!, mmt.ReferenceVersion!,
-            "Within Normal Limits", "Needs Review", "Historical observations (unclassified)", "old ambiguous grade" }) Assert.Contains(value, text);
+            "knee:extension", "Within Normal Limits", "Needs Review", "Historical, unclassified: Historical combined", "Other measurement: Timed task", "old ambiguous grade" }) Assert.Contains(value, text);
     }
 }

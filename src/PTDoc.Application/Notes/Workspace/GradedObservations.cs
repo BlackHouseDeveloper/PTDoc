@@ -24,6 +24,9 @@ public static class GradedObservations
     public static bool IsUnclassified(ObjectiveMetricInputV2? row) =>
         row is { MetricType: MetricType.Other } || row is { MetricType: MetricType.MMT } && string.IsNullOrWhiteSpace(row.MovementId);
 
+    public static bool RequiresLegacyPreservation(ObjectiveMetricInputV2? row) =>
+        IsUnclassified(row) && row is not { MetricType: MetricType.Other, IsAuthoredOther: true };
+
     public static IReadOnlyList<ObjectiveMetricInputV2> SeedMmt(IEnumerable<ObjectiveMetricInputV2> rom, IEnumerable<ObjectiveMetricInputV2> existing)
     {
         var seen = existing.Where(IsStructured).Select(ObjectiveMetricDimensions.Key).ToHashSet();

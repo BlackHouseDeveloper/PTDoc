@@ -246,6 +246,13 @@
                     <span class="soap-review-page__field-label">Joint Mobility</span>
                     <span class="soap-review-page__field-value">@GetGradedSummary(MetricType.JointMobility)</span>
                 </div>
+                @if (Note.Objective.Metrics.Any(row => row.IsAuthoredOther))
+                {
+                    <div class="soap-review-page__field-panel">
+                        <span class="soap-review-page__field-label">Other measurements</span>
+                        <span class="soap-review-page__field-value">@GetGradedSummary(MetricType.Other)</span>
+                    </div>
+                }
                 @if (Note.Objective.Metrics.Any(IsUnclassified))
                 {
                     <div class="soap-review-page__field-panel">
@@ -720,7 +727,7 @@
     }
 
     private static bool IsUnclassified(ObjectiveMetricRowEntry row) =>
-        row.MetricType == MetricType.Other || row.MetricType == MetricType.MMT && string.IsNullOrWhiteSpace(row.MovementId);
+        row.MetricType == MetricType.Other && !row.IsAuthoredOther || row.MetricType == MetricType.MMT && string.IsNullOrWhiteSpace(row.MovementId);
 
     private string GetGradedSummary(MetricType kind)
     {
@@ -943,7 +950,7 @@
     private static string FormatMetric(ObjectiveMetricRowEntry entry)
     {
         var label = entry.GetMeasurementLabel();
-        if (string.IsNullOrWhiteSpace(label) && IsUnclassified(entry)) label = entry.MetricType.ToString();
+        if (string.IsNullOrWhiteSpace(label) && (IsUnclassified(entry) || entry.IsAuthoredOther)) label = entry.MetricType.ToString();
         if (string.IsNullOrWhiteSpace(label)) return string.Empty;
 
         var parts = new List<string> { label };

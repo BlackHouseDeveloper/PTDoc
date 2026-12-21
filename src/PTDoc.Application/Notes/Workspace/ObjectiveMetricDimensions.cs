@@ -66,9 +66,11 @@ public static class ObjectiveMetricDimensions
         var errors = new List<string>();
         var seen = new HashSet<ObjectiveMetricKey>();
         // A legacy exemption belongs to one exact saved row, including its original grade and provenance.
-        var historical = (savedRows ?? []).Where(GradedObservations.IsUnclassified)
+        var historical = (savedRows ?? []).Where(GradedObservations.RequiresLegacyPreservation)
             .GroupBy(row => JsonSerializer.Serialize(row, JsonOptions))
             .ToDictionary(group => group.Key, group => group.Count());
+        var authoredOtherCells = (savedRows ?? []).Where(row => row is { MetricType: MetricType.Other, IsAuthoredOther: true })
+            .Select(Key).ToHashSet();
         foreach (var m in rows)
         {
             if (m is null || m.Value is null)
@@ -76,7 +78,9 @@ public static class ObjectiveMetricDimensions
                 errors.Add("Supply a measurement row with a current value or an empty string.");
                 continue;
             }
-            if (GradedObservations.IsUnclassified(m))
+            if (m.IsAuthoredOther && m.MetricType != MetricType.Other)
+                errors.Add("Only an Other measurement may carry the explicit Other designation.");
+            if (GradedObservations.RequiresLegacyPreservation(m))
             {
                 var snapshot = JsonSerializer.Serialize(m, JsonOptions);
                 if (historical.TryGetValue(snapshot, out var copies) && copies > 0)
@@ -84,6 +88,8 @@ public static class ObjectiveMetricDimensions
                     historical[snapshot] = copies - 1;
                     continue;
                 }
+                if (m.MetricType == MetricType.Other && authoredOtherCells.Contains(Key(m)))
+                    errors.Add("Preserve the explicit Other designation when updating this measurement.");
             }
             if (m.MotionMode.HasValue && (!Enum.IsDefined(m.MotionMode.Value) || m.MetricType != MetricType.ROM))
                 errors.Add("Active/passive mode is valid only for ROM observations.");

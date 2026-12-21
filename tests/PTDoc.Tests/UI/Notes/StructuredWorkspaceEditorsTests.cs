@@ -491,6 +491,9 @@ public sealed class StructuredWorkspaceEditorsTests : TestContext
             Assert.Equal(new[] { "Left", "Right" }, vm.Metrics.Select(metric => metric.Side));
         });
 
+        cut.Find("[data-testid='objective-mmt-section'] fieldset button").Click();
+        Assert.Equal("Right", Assert.Single(vm.Metrics).Side);
+
         workspaceService.VerifyAll();
         outcomeRegistry.VerifyAll();
     }

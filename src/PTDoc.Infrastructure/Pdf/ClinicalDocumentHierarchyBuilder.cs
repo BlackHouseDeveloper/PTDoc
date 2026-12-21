@@ -494,7 +494,10 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
         var rows = metrics.Where(m => kind == MetricType.Other
                 ? GradedObservations.IsUnclassified(m)
                 : m.MetricType == kind && GradedObservations.IsStructured(m))
-            .Select(m => Row(m.BodyPart.ToString(), m.Name, m.Side ?? (GradedObservations.IsStructured(m) ? "Unsided" : "Side not recorded"),
+            .Select(m => Row(m.BodyPart.ToString(), kind == MetricType.Other
+                    ? $"{(m.IsAuthoredOther ? "Other measurement" : "Historical, unclassified")}: {m.Name}"
+                    : string.IsNullOrWhiteSpace(m.Name) ? m.MovementId : m.Name,
+                m.Side ?? (GradedObservations.IsStructured(m) ? "Unsided" : "Side not recorded"),
                 Fallback(m.NormValue), Fallback(m.PreviousValue), Fallback(m.Value), Fallback(m.Unit),
                 m.IsWithinNormalLimits ? "Within Normal Limits" : "Needs Review",
                 string.Join("; ", new[] { m.ReferenceDocumentPath, m.ReferenceVersion }.Where(v => !string.IsNullOrWhiteSpace(v)))))
@@ -504,7 +507,7 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
         {
             MetricType.MMT => "Manual Muscle Testing Table",
             MetricType.JointMobility => "Joint Mobility Table",
-            _ => "Historical observations (unclassified)"
+            _ => metrics.Any(m => m.IsAuthoredOther) ? "Other and unclassified observations" : "Historical observations (unclassified)"
         };
         return TableNode(title, ClinicalDocumentSourceKind.Note,
             columns: [Column("region", "Region"), Column("movement", "Movement / assessment"), Column("side", "Side"),

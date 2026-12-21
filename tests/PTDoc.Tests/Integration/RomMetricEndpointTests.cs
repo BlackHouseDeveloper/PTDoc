@@ -15,6 +15,93 @@ namespace PTDoc.Tests.Integration;
 [Trait("Category", "CoreCi")]
 public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixture<PtDocApiFactory>
 {
+    [Theory]
+    [InlineData(MetricType.MMT)]
+    [InlineData(MetricType.JointMobility)]
+    public async Task DirectGradedCreationPersistsItsIdentityAndRejectsADuplicate(MetricType kind)
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (_, note, rom) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { Metrics = [new() { BodyPart = BodyPart.Knee, MetricType = MetricType.ROM, Name = "Flexion", Value = "42", PreviousValue = "40" }] }
+        });
+        var path = $"/api/v1/notes/{note.Id}/objective-metrics";
+        var request = new CreateObjectiveMetricRequest
+        {
+            MetricType = kind,
+            BodyPart = BodyPart.Knee,
+            MovementId = "knee:assessment",
+            Side = "Left",
+            Unit = "grade",
+            Value = GradedObservations.Grades(kind)[2]
+        };
+        using var created = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var response = (await created.Content.ReadFromJsonAsync<ObjectiveMetricResponse>())!;
+        Assert.Equal(request.MovementId, response.MovementId);
+        using var duplicate = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+
+        var saved = await ReadStoredNoteAsync(note.Id);
+        var typed = Assert.Single(saved.ObjectiveMetrics, row => row.MetricType == kind);
+        var objective = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Objective;
+        Assert.Equal(2, objective.MeasurementSchemaVersion);
+        var json = Assert.Single(objective.Metrics, row => row.MetricType == kind);
+        Assert.Equal((request.MovementId, request.Value, request.Side), (typed.MovementId, typed.Value, typed.Side));
+        Assert.Equal((typed.MovementId, typed.Value, typed.Side), (json.MovementId, json.Value, json.Side));
+        Assert.False(string.IsNullOrWhiteSpace(json.ReferenceVersion));
+        Assert.Equal(typed.ReferenceVersion, json.ReferenceVersion);
+
+        // The fixture's legacy typed ROM row initially lacks the name and prior value in JSON.
+        using var edited = await client.PutAsJsonAsync($"{path}/{rom.Id}", new { Value = "44" });
+        edited.EnsureSuccessStatusCode();
+        var updated = (await edited.Content.ReadFromJsonAsync<ObjectiveMetricResponse>())!;
+        Assert.Equal((rom.Id, "Flexion", "40", "44"), (updated.Id, updated.Name, updated.PreviousValue, updated.Value));
+    }
+
+    [Fact]
+    public async Task ExplicitOtherCanBeEditedAndDeletedAlongsideAProtectedHistoricalOther()
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (_, note, historical) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { Metrics = [new() { BodyPart = BodyPart.Hip, MetricType = MetricType.Other, Value = "archived" }] }
+        });
+        var path = $"/api/v1/notes/{note.Id}/objective-metrics";
+        using var created = await client.PostAsJsonAsync(path, new CreateObjectiveMetricRequest
+        {
+            BodyPart = BodyPart.Hip,
+            MetricType = MetricType.Other,
+            Value = "initial"
+        });
+        created.EnsureSuccessStatusCode();
+        var id = (await created.Content.ReadFromJsonAsync<ObjectiveMetricResponse>())!.Id;
+        using var collision = await client.PutAsJsonAsync($"{path}/{id}", new { Value = "archived" });
+        Assert.Equal(HttpStatusCode.Conflict, collision.StatusCode);
+        using var duplicate = await client.PostAsJsonAsync(path, new CreateObjectiveMetricRequest
+        {
+            BodyPart = BodyPart.Hip,
+            MetricType = MetricType.Other,
+            Value = "initial"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        using var edited = await client.PutAsJsonAsync($"{path}/{id}", new { Value = "revised" });
+        edited.EnsureSuccessStatusCode();
+        var saved = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal("revised", saved.ObjectiveMetrics.Single(row => row.Id == id).Value);
+        var objective = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Objective;
+        Assert.Equal("revised", Assert.Single(objective.Metrics, row => row.IsAuthoredOther).Value);
+        using var rejectedEdit = await client.PutAsJsonAsync($"{path}/{historical.Id}", new { Value = "changed" });
+        Assert.Equal(HttpStatusCode.Conflict, rejectedEdit.StatusCode);
+        using var rejectedDelete = await client.DeleteAsync($"{path}/{historical.Id}");
+        Assert.Equal(HttpStatusCode.Conflict, rejectedDelete.StatusCode);
+        using var deleted = await client.DeleteAsync($"{path}/{id}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        var after = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal("archived", Assert.Single(after.ObjectiveMetrics).Value);
+        Assert.Single(JsonNode.Parse(after.ContentJson)!["objective"]!["metrics"]!.AsArray());
+    }
+
     [Fact]
     public async Task GradedRowsRequireIdentityOnDirectAndWholeNoteWritesAndPreserveTheSavedSnapshot()
     {

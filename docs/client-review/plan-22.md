@@ -6,22 +6,35 @@
 
 Plan 21 landed in `38c84154` via [#177](https://github.com/BlackHouseDeveloper/PTDoc/pull/177). The reconstruction applies the two Plan 22 changes after `d4f9a688`. The local and remote Plan 22 ranges had the same aggregate patch ID. The merger of the original Plan 21 branch is complete.
 
-- The shared editor seeds empty MMT rows by movement, region and side. Active and passive ROM share the strength row. The current editor row ID identifies each pending grade edit or individual joint removal.
+- The shared editor seeds empty MMT rows by movement, region and side. Active and passive ROM share the strength row. Edits and explicit removals use stable editor row IDs. Strength rows become removable once the final matching ROM observation is gone.
 - The workspace metric enum adds `JointMobility = 5`. The Daily API retains its own `JointMobility = 3` value and maps explicitly in both directions. The measurement schema marker stays at 2 after removing the final graded row.
 - Grade validation runs against the original note before normalization and storage. Historical MMT and Other rows retain their recorded data and multiplicity. Workspace, generic, Daily and offline writes preserve their existing note-access, signing and concurrency rules.
 - Separate signing-review and export sections display side-specific grades. Exports retain normal-limits status, previous grades and source information. The original Plan 21 migrations already provide the storage fields for SQLite, SQL Server and PostgreSQL.
 
 ## Review findings
 
-All five threads were open at the captured PR head `b96b0d36`. The one submitted review repeats those findings. GitHub returned zero conversation comments.
+The [first review](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#pullrequestreview-5654952965) targeted `fe4c40f7`. All five findings are outdated and resolved at `9057affe`. GitHub marks the validation, export and signing-review locations as outdated. The Daily mapping and joint removal fixes are present even though their original locations remain current.
 
-| Finding | Local change and regression |
+| Original finding | Evidence at `9057affe` |
 | --- | --- |
 | [Grade identity validation](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391033) | Compare unclassified entries against saved observations, including duplicates. Reject new or modified unidentified MMT and incompatible values. Exercise direct, workspace, generic and offline writes. |
 | [Daily API mapping](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391128) | Round-trip both enums, grades, sides, previous values and source through the Daily DTO, JSON and typed storage. |
 | [Exported normal-limits status](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391225) | Retain the recorded status and provenance in the clinical hierarchy. Cover structured and historical observations and the Daily PDF. |
 | [Signing review](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391284) | Show separate summaries for strength, joint mobility and unclassified entries. Cover distinct sides and an unsided spine assessment. |
 | [Joint removal](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4379391346) | Remove one editable joint row by editor ID. Exercise stale events, save/reload and preservation of sibling grades. |
+
+### Follow-up review at `9057affe`
+
+The December 20 review pass found nine threads, five replies, seven review submissions and zero conversation comments. Both substantive review summaries duplicate inline findings. The [second review](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#pullrequestreview-6382683468) repeats the four valid open findings below and the five resolved findings above. All pages were complete. GitHub returned no minimized comments, suppressed findings or “Previously missed” entries. The unreviewed CSS file has no associated finding.
+
+| Finding at `9057affe` | Verified cause and correction |
+| --- | --- |
+| [Other observation edits and deletion](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4955166316) | The direct delete guard and saved-row validator treated every Other measurement as historical. The note JSON now records explicit Other authorship on new API observations. Daily saves preserve historical copies from legacy JSON and typed storage, counting shared copies once. The direct API rejects edits and additions that would make two rows indistinguishable. Older unmarked rows stay protected. |
+| [Direct graded creation](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4955166371) | The create DTO omitted the identity required by grade validation. POST now accepts the movement or assessment ID, records grading provenance, checks the complete revision and writes schema v2 for graded observations. Promotion copies recorded metadata onto uniquely matched legacy rows so their original IDs remain usable. The editor and export show the movement ID when a name is absent. |
+| [Paired grade legends](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4955166427) | Left and right previously appeared outside the fieldset legend. Each legend now includes the side or the unsided designation. |
+| [Orphaned strength rows](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4955166470) | The editor only offered joint removal. A strength row can now be removed explicitly when no ROM row matches its region, movement and side. The callback checks the current rows again before removing it. |
+
+The persisted authored-Other flag is omitted when false. The parent JSON supplies this distinction for direct edits and the workspace mapper carries it through save/reload. This uses the existing database schema. Prior to this flag an ordinary Other measurement and an ambiguous historical observation could be identical. Existing rows retain their classification.
 
 ## Development specification
 
@@ -75,7 +88,13 @@ The former stack reported 203 and later 217 focused tests, a Web Debug build, sy
 
 ## Verification handoff
 
-The reconstructed branch passed whitespace and syntax inspection. Playwright discovery lists one Chromium case at each of 390, 768 and 1440 px. The Release build passed. The isolated Release recheck passed all six cases. The focused Release suite passed all 649 tests. The full Debug suite passed 3,695 tests with zero failures and skipped three PostgreSQL-specific cases. The Release Core CI TRX recorded 3,103 passes with zero failures or skips. The Release category runs passed 82 RBAC, 89 Tenancy, 132 OfflineSync and 132 Compliance tests. All eight source projects passed formatting. The test-project format gate reported 28 whitespace diagnostics across six test files. After correcting the line breaks, the test-project format recheck passed. SQLite showed no model drift, applied migrations and passed both applicable smoke tests. Three PostgreSQL-only cases were skipped. The SQL Server and PostgreSQL migration rehearsals subsequently passed. SQL Server passed its two applicable smoke tests and PostgreSQL passed all five. The final Chromium run passed all three widths (390, 768 and 1440 px) in 22.5 seconds. It covered save/reload, typed and JSON values, ROM removal, keyboard edits, autosave focus, signing review and read-only behavior. The commands below reproduce the local checks. See the PR checks for published-head CI. Native device installation and assistive-technology acceptance have separate evidence requirements.
+**Baseline at `9057affe`.** The reconstructed branch passed whitespace and syntax inspection. Playwright discovery lists one Chromium case at each of 390, 768 and 1440 px. The Release build passed. The isolated Release recheck passed all six cases. The focused Release suite passed all 649 tests. The full Debug suite passed 3,695 tests with zero failures and skipped three PostgreSQL-specific cases. The Release Core CI TRX recorded 3,103 passes with zero failures or skips. The Release category runs passed 82 RBAC, 89 Tenancy, 132 OfflineSync and 132 Compliance tests. All eight source projects passed formatting. The test-project format gate reported 28 whitespace diagnostics across six test files. After correcting the line breaks, the test-project format recheck passed. SQLite showed no model drift, applied migrations and passed both applicable smoke tests. Three PostgreSQL-only cases were skipped. The SQL Server and PostgreSQL migration rehearsals subsequently passed. SQL Server passed its two applicable smoke tests and PostgreSQL passed all five. The final Chromium run passed all three widths (390, 768 and 1440 px) in 22.5 seconds. It covered save/reload, typed and JSON values, ROM removal, keyboard edits, autosave focus, signing review and read-only behavior. The commands below reproduce the local checks. See the PR checks for published-head CI. Native device installation and assistive-technology acceptance have separate evidence requirements.
+
+**December 16 follow-up.** The Release build completed and the saved TRX files record 658 focused passes and 3,112 Core CI passes, both with zero failures or skips. The fail-fast sequence reached PostgreSQL after the category, format, SQLite and SQL Server steps. Following a disk-space interruption, the saved retry completed with no PostgreSQL model drift, successful migration, five passing smoke tests and all three Chromium widths passing in 38.7 seconds.
+
+**December 20 verification.** The Release build passed with all 659 focused tests and 3,113 Core CI tests. These cover mixed legacy Daily storage, direct Other collisions, metadata preservation during schema promotion and the movement ID display fallback. RBAC passed 82 tests, Tenancy 89, OfflineSync 132 and Compliance 132. All nine format checks passed.
+
+SQLite, SQL Server and PostgreSQL showed no model drift and applied their migrations. SQLite and SQL Server each passed both applicable smoke tests. The three PostgreSQL-specific cases skipped on those providers ran successfully as part of the five PostgreSQL passes. The Debug API and Web builds passed. Chromium passed at 390, 768 and 1440 px in 25.5 seconds, including side-specific group names and explicit MMT removal followed by save and reload. Manual screen-reader and native device testing remain separate acceptance checks.
 
 ### Release build, regressions and formatting
 

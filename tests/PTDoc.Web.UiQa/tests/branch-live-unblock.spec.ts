@@ -981,6 +981,18 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
         expect(metrics.filter(m => m.metricType === 5 && m.side === 'Right')).toHaveLength(0);
         expect(metrics.filter(m => m.metricType === 1)).toHaveLength(3);
       }
+      const leftStrength = page.getByRole('group', { name: 'Knee — Knee Flexion (Left)', exact: true });
+      const rightStrength = page.getByRole('group', { name: 'Knee — Knee Flexion (Right)', exact: true });
+      await leftStrength.getByRole('button', { name: 'Remove MMT' }).click();
+      await saveDraftAndWait(page);
+      await gotoInteractive(page, route + '?section=objective');
+      await expect(leftStrength).toHaveCount(0);
+      await expect(rightStrength.getByLabel('Current grade')).toHaveValue(strengthOptions[3]);
+      const afterStrengthRemoval = await apiJson<Detail>(page, 'GET', notePath);
+      for (const metrics of [JSON.parse(afterStrengthRemoval.note.contentJson).objective.metrics, afterStrengthRemoval.note.objectiveMetrics] as Metric[][]) {
+        expect(metrics.filter(m => m.metricType === 1 && m.bodyPart === 0 && m.side === 'Left')).toHaveLength(0);
+        expect(metrics.filter(m => m.metricType === 1)).toHaveLength(2);
+      }
       await gotoInteractive(page, route + '?section=review');
       const review = page.getByTestId('soap-review-page');
       await expect(review).toContainText('Synthetic joint check revised (Left)');

@@ -155,6 +155,7 @@ public sealed class NoteWorkspacePayloadMapper
                         ReferenceDocumentPath = metric.ReferenceDocumentPath,
                         ReferenceVersion = metric.ReferenceVersion,
 
+                        IsAuthoredOther = metric.IsAuthoredOther,
                         MetricType = metric.MetricType,
                         Value = metric.Value,
                         PreviousValue = metric.PreviousValue,
@@ -865,6 +866,7 @@ public sealed class NoteWorkspacePayloadMapper
                 : string.IsNullOrWhiteSpace(row.Name) ? ResolveMetricFallbackName(row.MetricType) : row.Name.Trim(),
             BodyPart = !string.IsNullOrWhiteSpace(row.BodyPart) ? ParseBodyPart(row.BodyPart)
                 : row.MetricType is MetricType.MMT or MetricType.Other ? BodyPart.Other : defaultBodyPart,
+            IsAuthoredOther = row.IsAuthoredOther,
             MetricType = row.MetricType,
             Value = row.MetricType is MetricType.MMT or MetricType.JointMobility or MetricType.Other ? row.Value : row.Value.Trim(),
             PreviousValue = row.PreviousValue,

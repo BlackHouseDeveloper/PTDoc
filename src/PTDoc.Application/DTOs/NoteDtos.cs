@@ -80,6 +80,9 @@ public sealed class CreateObjectiveMetricRequest
     [MaxLength(200)]
     public string Value { get; set; } = string.Empty;
 
+    [MaxLength(160)]
+    public string? MovementId { get; set; }
+
     /// <summary>Laterality: Left, Right, or Bilateral.</summary>
     [MaxLength(20)]
     public string? Side { get; set; }

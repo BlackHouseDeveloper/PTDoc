@@ -25,7 +25,7 @@
         @foreach (var row in Structured(kind))
         {
             <fieldset class="graded-editor__row" data-testid="graded-observation-row" @key="row.EditorRowId">
-                <legend>@row.BodyPart — @row.Name</legend>
+                <legend>@row.BodyPart — @(string.IsNullOrWhiteSpace(row.Name) ? row.MovementId : row.Name) (@(row.Side ?? "Unsided"))</legend>
                 <p>@(row.Side ?? "Unsided") · @KindLabel(kind) · Unit: grade</p>
                 @if (kind == MetricType.JointMobility)
                 {
@@ -45,9 +45,9 @@
                         @foreach (var grade in GradedObservations.Grades(kind)) { <option value="@grade">@grade</option> }
                     </select>
                 </label>
-                @if (kind == MetricType.JointMobility && !IsReadOnly)
+                @if (!IsReadOnly && CanRemove(row, Rows))
                 {
-                    <button type="button" @onclick="() => RemoveJoint(row)">Remove assessment</button>
+                    <button type="button" @onclick="() => Remove(row)">@(kind == MetricType.MMT ? "Remove MMT" : "Remove assessment")</button>
                 }
                 <p class="graded-editor__source">Grading reference: @row.ReferenceDocumentPath (version @row.ReferenceVersion)</p>
             </fieldset>
@@ -58,12 +58,12 @@
 @if (Legacy.Any())
 {
     <section class="graded-editor" data-testid="objective-legacy-grades">
-        <h3>Historical strength / other observations</h3>
-        <p>These entries predate separate grading controls. Their original labels and values are retained; they have not been classified or converted.</p>
+        <h3>Other and unclassified observations</h3>
+        <p>Historical entries retain their original labels and values.</p>
         @foreach (var row in Legacy)
         {
             <fieldset class="graded-editor__row" @key="row.EditorRowId">
-                <legend>@row.BodyPart — @row.Name</legend>
+                <legend>@row.BodyPart — @row.Name (@(row.IsAuthoredOther ? "Other measurement" : "Historical, unclassified"))</legend>
                 <p>Recorded type: @row.MetricType · Side: @(row.Side ?? "not recorded") · Unit: @(row.Unit ?? "not recorded")</p>
                 <p>Reference: @(row.NormValue ?? "not recorded") · Previous: @(row.PreviousValue ?? "not recorded")</p>
                 <p>Recorded value: @row.GetMeasurementResult()</p>
@@ -102,8 +102,24 @@
             GradedObservations.New(region, MetricType.JointMobility, id, "Joint mobility", side)))));
     }
 
-    private Task RemoveJoint(ObjectiveMetricRowEntry row) => Edit(rows =>
-        rows.RemoveAll(candidate => candidate.EditorRowId == row.EditorRowId && candidate.MetricType == MetricType.JointMobility));
+    private static bool CanRemove(ObjectiveMetricRowEntry row, IReadOnlyList<ObjectiveMetricRowEntry> rows)
+    {
+        if (string.IsNullOrWhiteSpace(row.MovementId)) return false;
+        if (row.MetricType == MetricType.JointMobility) return true;
+        var key = ObjectiveMetricDimensions.Key(row.Dimensions());
+        return row.MetricType == MetricType.MMT && !rows.Any(candidate =>
+        {
+            if (candidate.MetricType != MetricType.ROM || string.IsNullOrWhiteSpace(candidate.MovementId)) return false;
+            var rom = ObjectiveMetricDimensions.Key(candidate.Dimensions());
+            return rom.Region == key.Region && rom.Movement == key.Movement && rom.Side == key.Side;
+        });
+    }
+
+    private Task Remove(ObjectiveMetricRowEntry rendered) => Edit(rows =>
+    {
+        var current = rows.Find(candidate => candidate.EditorRowId == rendered.EditorRowId);
+        if (current is not null && current.MetricType == rendered.MetricType && CanRemove(current, rows)) rows.Remove(current);
+    });
 
     private Task Update(ObjectiveMetricRowEntry row, Action<ObjectiveMetricRowEntry> update) => Edit(rows =>
     {

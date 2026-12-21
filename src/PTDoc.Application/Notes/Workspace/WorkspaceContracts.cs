@@ -307,6 +307,10 @@ public sealed class WorkspaceObjectiveV2
 
 public sealed class ObjectiveMetricInputV2
 {
+    // Old records omit this flag. Only an explicit Other observation carries it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAuthoredOther { get; set; }
+
     public static ObjectiveMetricInputV2 FromMetric(ObjectiveMetric metric) => new()
     {
         Name = metric.Name ?? string.Empty,

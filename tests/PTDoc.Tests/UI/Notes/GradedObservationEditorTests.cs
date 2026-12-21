@@ -38,14 +38,22 @@ public sealed class GradedObservationEditorTests : TestContext
         cut.FindAll(mmt + " select")[1].Change(grade);
         Assert.Equal(2, original.Metrics.Count);
         Assert.Equal("105", original.Metrics[0].Value);
+        Assert.Empty(cut.FindAll(mmt + " fieldset button"));
         cut.FindAll("[data-testid='objective-rom-row'] button").First().Click();
+        Assert.Empty(cut.FindAll(mmt + " fieldset button"));
         cut.FindAll("[data-testid='objective-rom-row'] button").Single().Click();
         cut.Find(joint + " button").Click();
         Assert.DoesNotContain(grade, cut.Find(joint).TextContent);
         Assert.Equal(2, cut.FindAll(joint + " fieldset").Count);
+        Assert.Equal(new[] { "Knee — Joint mobility (Left)", "Knee — Joint mobility (Right)" },
+            cut.FindAll(joint + " legend").Select(node => node.TextContent.Trim()));
         cut.FindAll(joint + " fieldset button").First().Click();
         Assert.Equal("Right", Assert.Single(saved.Metrics, row => row.MetricType == MetricType.JointMobility).Side);
         Assert.Equal(grade, Assert.Single(saved.Metrics, row => row.MetricType == MetricType.MMT).Value);
+
+        cut.Find(mmt + " fieldset button").Click();
+        Assert.DoesNotContain(saved.Metrics, row => row.MetricType == MetricType.MMT);
+        Assert.Single(saved.Metrics, row => row.MetricType == MetricType.JointMobility);
 
         static ObjectiveMetricRowEntry Rom(RomMotionMode mode) => new()
         {
@@ -59,6 +67,22 @@ public sealed class GradedObservationEditorTests : TestContext
             Value = "105",
             NormValue = "reference"
         };
+    }
+
+    [Fact]
+    public void QueuedStrengthRemovalRechecksRomInTheCurrentSnapshot()
+    {
+        var strength = new ObjectiveMetricRowEntry { MetricType = MetricType.MMT, BodyPart = "Knee", Side = "Left", MovementId = "knee:flexion" };
+        var rows = new List<ObjectiveMetricRowEntry> { strength };
+        Action<List<ObjectiveMetricRowEntry>>? queued = null;
+        var cut = RenderComponent<GradedObservationEditor>(p => p.Add(c => c.Rows, rows)
+            .Add(c => c.EditRows, edit => { queued = edit; }));
+        Assert.Equal("Knee — knee:flexion (Left)", cut.Find("[data-testid='objective-mmt-section'] legend").TextContent.Trim());
+        cut.Find("[data-testid='objective-mmt-section'] fieldset button").Click();
+        rows.Add(new() { MetricType = MetricType.ROM, BodyPart = "Knee", Side = "Left", MovementId = "knee:flexion", MotionMode = RomMotionMode.Passive });
+        Assert.NotNull(queued);
+        queued(rows);
+        Assert.Contains(strength, rows);
     }
 
     [Fact]
