@@ -182,6 +182,9 @@ public static class ObjectiveMetricDimensions
 
     public static bool NeedsStoredGradeSnapshot(string existingJson, string? incomingJson)
     {
+        // An unchanged unversioned payload leaves typed-only observations in place.
+        // Requiring those rows in the JSON would reject metadata-only updates.
+        if (string.Equals(existingJson, incomingJson, StringComparison.Ordinal)) return false;
         var old = ReadObjective(existingJson, out var invalid);
         if (invalid || old?.MeasurementSchemaVersion is not null) return false;
         var current = ReadObjective(incomingJson, out _);

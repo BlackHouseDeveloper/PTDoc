@@ -2716,6 +2716,50 @@ public class SyncClientProtocolTests
         Assert.Equal("103", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Value);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReceiveClientPushAsync_MetadataOnlyUpdatePreservesMixedLegacyGrades(bool echoContent)
+    {
+        using var context = CreateInMemoryContext();
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new() { Metrics = [new() { MetricType = MetricType.Other, Value = "JSON only" }] }
+        };
+        var original = JsonSerializer.Serialize(payload);
+        await SeedClinicalNoteAsync(context, original);
+        var note = await context.ClinicalNotes.SingleAsync();
+        var typed = new ObjectiveMetric { NoteId = note.Id, MetricType = MetricType.Other, Value = "typed only" };
+        context.ObjectiveMetrics.Add(typed);
+        await context.SaveChangesAsync();
+
+        var dateOfService = note.DateOfService.Date.AddDays(-1);
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        var result = await engine.ReceiveClientPushAsync(new ClientSyncPushRequest
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote",
+                ServerId = note.Id,
+                OperationId = Guid.NewGuid(),
+                Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1),
+                DataJson = echoContent
+                    ? JsonSerializer.Serialize(new { dateOfService, contentJson = original })
+                    : JsonSerializer.Serialize(new { dateOfService })
+            }]
+        });
+        Assert.Equal(1, result.AcceptedCount);
+        Assert.Equal(0, result.ErrorCount);
+        var saved = await context.ClinicalNotes.AsNoTracking().SingleAsync();
+        Assert.Equal(dateOfService, saved.DateOfService);
+        var stored = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal("JSON only", Assert.Single(stored.Objective.Metrics).Value);
+        var preserved = await context.ObjectiveMetrics.AsNoTracking().SingleAsync();
+        Assert.Equal((typed.Id, "typed only"), (preserved.Id, preserved.Value));
+    }
+
     [Fact]
     public async Task ReceiveClientPushAsync_MixedLegacyUpgradeRequiresTheTypedOnlyObservation()
     {

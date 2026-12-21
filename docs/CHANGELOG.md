@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed - Plan 22 strength and joint mobility
 
+- Metadata-only note updates and offline sync now preserve historical measurements stored only in typed rows when the client omits note content or sends it unchanged. Schema upgrades still reject missing historical observations. All four [PUT and sync regression cases](client-review/plan-22.md#verification-handoff) passed.
 - MMT observations saved under measurement schema v1 stay unclassified even when they have movement IDs. The workspace preserves the original values through schema upgrades and excludes them from prior strength grades.
 - Unversioned notes retain historical grades found only in typed storage alongside JSON measurements. Shared copies count once and repeated historical observations retain their original count.
 - Clinicians can edit the name and previous and current values of authored Other measurements in a draft or explicitly remove them. Historical observations and signed notes remain read-only.
-- December 21 verification passed 668 focused tests, 3,121 Core CI tests, the RBAC, Tenancy, OfflineSync and Compliance suites, all nine formatting checks, and migration and applicable smoke checks on all three providers. Chromium passed at 390, 768 and 1440 px.
+- At `c56e92d8`, December 21 verification passed 668 focused tests, 3,121 Core CI tests, the RBAC, Tenancy, OfflineSync and Compliance suites, all nine formatting checks, and migration and applicable smoke checks on all three providers. Chromium passed at 390, 768 and 1440 px.
 - The direct metric API accepts a movement ID for MMT and joint mobility and preserves it in both the note JSON and typed rows. When upgrading a note, the API retains the original IDs and recorded metadata of matched legacy measurements.
 - Newly authored Other measurements support draft edits and deletion. Daily saves preserve historical observations from both JSON and typed storage. The direct API returns a conflict if a write would make two Other observations indistinguishable.
 - Strength and joint fieldset legends identify the side. The editor and export show the movement ID when a graded row has no name. Clinicians can explicitly remove an MMT row once its final matching ROM observation is gone.

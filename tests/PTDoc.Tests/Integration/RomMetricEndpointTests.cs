@@ -191,6 +191,47 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
         Assert.Equal(strength.Value, Assert.Single(after.ObjectiveMetrics).Value);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MetadataOnlyPutPreservesMixedLegacyGradesAndStillRejectsIncompletePromotion(bool echoContent)
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (_, note, shared) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { Metrics = [new() { MetricType = MetricType.Other, Value = "shared" }] }
+        });
+        var typed = new ObjectiveMetric { NoteId = note.Id, MetricType = MetricType.MMT, Value = "archived" };
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.ObjectiveMetrics.Add(typed);
+            await db.SaveChangesAsync();
+        }
+
+        var path = $"/api/v1/notes/{note.Id}";
+        using var update = await client.PutAsJsonAsync(path, new UpdateNoteRequest
+        {
+            TotalMinutes = 15,
+            ContentJson = echoContent ? note.ContentJson : null
+        });
+        update.EnsureSuccessStatusCode();
+        var saved = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(15, saved.TotalTreatmentMinutes);
+        Assert.Equal(2, saved.ObjectiveMetrics.Count);
+        Assert.Equal("shared", Assert.Single(saved.ObjectiveMetrics, m => m.Id == shared.Id).Value);
+        Assert.Equal("archived", Assert.Single(saved.ObjectiveMetrics, m => m.Id == typed.Id).Value);
+        var json = JsonNode.Parse(saved.ContentJson)!;
+        Assert.Equal("shared", Assert.Single(json["objective"]!["metrics"]!.AsArray())!["value"]!.GetValue<string>());
+
+        json["objective"]!["measurementSchemaVersion"] = 2;
+        using var incomplete = await client.PutAsJsonAsync(path, new UpdateNoteRequest { ContentJson = json.ToJsonString() });
+        Assert.Equal(HttpStatusCode.BadRequest, incomplete.StatusCode);
+        var unchanged = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(saved.ContentJson, unchanged.ContentJson);
+        Assert.Equal("archived", Assert.Single(unchanged.ObjectiveMetrics, m => m.Id == typed.Id).Value);
+    }
+
     [Fact]
     public async Task DirectMetricWritesAndMetadataOnlySavesAgreeAcrossAllNoteReads()
     {
