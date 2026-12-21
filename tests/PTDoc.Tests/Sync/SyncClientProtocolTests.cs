@@ -2717,6 +2717,39 @@ public class SyncClientProtocolTests
     }
 
     [Fact]
+    public async Task ReceiveClientPushAsync_MixedLegacyUpgradeRequiresTheTypedOnlyObservation()
+    {
+        using var context = CreateInMemoryContext();
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new() { Metrics = [new() { MetricType = MetricType.ROM, BodyPart = BodyPart.Knee, Value = "100" }] }
+        };
+        var original = JsonSerializer.Serialize(payload);
+        await SeedClinicalNoteAsync(context, original);
+        var note = await context.ClinicalNotes.SingleAsync();
+        var typed = new ObjectiveMetric { NoteId = note.Id, BodyPart = BodyPart.Knee, MetricType = MetricType.Other, Value = "archived" };
+        context.ObjectiveMetrics.Add(typed);
+        await context.SaveChangesAsync();
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        ClientSyncPushRequest Request() => new()
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote", ServerId = note.Id, OperationId = Guid.NewGuid(), Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1), DataJson = JsonSerializer.Serialize(new { contentJson = JsonSerializer.Serialize(payload) })
+            }]
+        };
+        payload.Objective.MeasurementSchemaVersion = 1;
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).ErrorCount);
+        Assert.Equal(original, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        Assert.Equal(typed.Id, (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Id);
+        payload.Objective.Metrics.Add(ObjectiveMetricInputV2.FromMetric(typed));
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).AcceptedCount);
+        Assert.Equal("archived", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync(m => m.MetricType == MetricType.Other)).Value);
+    }
+
+    [Fact]
     public async Task ReceiveClientPushAsync_SeparateGradesRejectsCrossKindReplayWithoutMutatingSnapshot()
     {
         using var context = CreateInMemoryContext();

@@ -86,6 +86,40 @@ public sealed class GradedObservationEditorTests : TestContext
     }
 
     [Fact]
+    public void AuthoredOtherEditsAndRemovalLeaveBothKindsOfHistoryReadOnly()
+    {
+        var authored = new ObjectiveMetricRowEntry { MetricType = MetricType.Other, IsAuthoredOther = true, Name = "Time", Value = "12", Unit = "s" };
+        var rows = new List<ObjectiveMetricRowEntry>
+        {
+            new() { MetricType = MetricType.MMT, IsLegacyMmt = true, MovementId = "knee:flexion", Value = "legacy scale" },
+            new() { MetricType = MetricType.Other, Name = "Time", Value = "archived" },
+            authored
+        };
+        var cut = RenderComponent<GradedObservationEditor>(p => p.Add(c => c.Rows, rows).Add(c => c.EditRows, edit => edit(rows)));
+        const string other = "[data-testid='objective-other-measurements']";
+        const string history = "[data-testid='objective-legacy-grades']";
+        Assert.Empty(cut.FindAll("[data-testid='objective-mmt-section'] fieldset"));
+        Assert.Contains("legacy scale", cut.Find(history).TextContent);
+        Assert.Empty(cut.Find(history).QuerySelectorAll("input, select, button"));
+        cut.FindAll(other + " input")[0].Input("Timed task");
+        cut.FindAll(other + " input")[1].Input("10");
+        cut.FindAll(other + " input")[2].Input("11");
+        Assert.Equal(("Timed task", "10", "11", "s"), (authored.Name, authored.PreviousValue, authored.Value, authored.Unit));
+        cut.SetParametersAndRender(p => p.Add(c => c.IsReadOnly, true));
+        Assert.Empty(cut.FindAll(other + " button"));
+        Assert.All(cut.FindAll(other + " input"), input => Assert.True(input.HasAttribute("disabled")));
+        var queued = new List<Action<List<ObjectiveMetricRowEntry>>>();
+        cut.SetParametersAndRender(p => p.Add(c => c.IsReadOnly, false).Add(c => c.EditRows, edit => queued.Add(edit)));
+        cut.FindAll(other + " input")[2].Input("late");
+        cut.Find(other + " button").Click();
+        Assert.Equal(2, queued.Count);
+        queued[1](rows);
+        queued[0](rows);
+        Assert.Equal("11", authored.Value);
+        Assert.Equal(new[] { "legacy scale", "archived" }, rows.Select(row => row.Value));
+    }
+
+    [Fact]
     public void QueuedJointEditIgnoresRemovedAssessment()
     {
         var rows = new List<ObjectiveMetricRowEntry>

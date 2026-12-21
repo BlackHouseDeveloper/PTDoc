@@ -20,9 +20,9 @@ public static class GradedObservations
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
     public static bool IsGraded(MetricType kind) => kind is MetricType.MMT or MetricType.JointMobility;
-    public static bool IsStructured(ObjectiveMetricInputV2 row) => IsGraded(row.MetricType) && !string.IsNullOrWhiteSpace(row.MovementId);
+    public static bool IsStructured(ObjectiveMetricInputV2 row) => IsGraded(row.MetricType) && !row.IsLegacyMmt && !string.IsNullOrWhiteSpace(row.MovementId);
     public static bool IsUnclassified(ObjectiveMetricInputV2? row) =>
-        row is { MetricType: MetricType.Other } || row is { MetricType: MetricType.MMT } && string.IsNullOrWhiteSpace(row.MovementId);
+        row is { MetricType: MetricType.Other } || row is { MetricType: MetricType.MMT } && (row.IsLegacyMmt || string.IsNullOrWhiteSpace(row.MovementId));
 
     public static bool RequiresLegacyPreservation(ObjectiveMetricInputV2? row) =>
         IsUnclassified(row) && row is not { MetricType: MetricType.Other, IsAuthoredOther: true };

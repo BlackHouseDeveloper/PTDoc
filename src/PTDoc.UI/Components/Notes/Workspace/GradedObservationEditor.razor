@@ -55,15 +55,40 @@
         @if (!Structured(kind).Any()) { <p>No @KindLabel(kind) observations selected.</p> }
     </section>
 }
+@if (AuthoredOther.Any())
+{
+    <section class="graded-editor" data-testid="objective-other-measurements">
+        <h3>Other measurements</h3>
+        @foreach (var row in AuthoredOther)
+        {
+            <fieldset class="graded-editor__row" @key="row.EditorRowId">
+                <legend>@row.BodyPart — @(string.IsNullOrWhiteSpace(row.Name) ? "Other measurement" : row.Name) (@(row.Side ?? "Unsided"))</legend>
+                <label>Measurement name<input value="@row.Name" maxlength="200" disabled="@IsReadOnly" @oninput="e => Update(row, r => r.Name = e.Value?.ToString() ?? string.Empty)" /></label>
+                <label>Previous value<input value="@row.PreviousValue" maxlength="200" disabled="@IsReadOnly" @oninput="e => Update(row, r => r.PreviousValue = e.Value?.ToString())" /></label>
+                <label>Current value<input value="@row.Value" maxlength="200" disabled="@IsReadOnly" @oninput="e => Update(row, r => r.Value = e.Value?.ToString() ?? string.Empty)" /></label>
+                <p>Unit: @(row.Unit ?? "not recorded") · Reference: @(row.NormValue ?? "not recorded")</p>
+                @if (row.IsWithinNormalLimits) { <p>Within normal limits</p> }
+                @if (!string.IsNullOrWhiteSpace(row.ReferenceDocumentPath) || !string.IsNullOrWhiteSpace(row.ReferenceVersion))
+                {
+                    <p>Recorded source: @row.ReferenceDocumentPath @row.ReferenceVersion</p>
+                }
+                @if (!IsReadOnly)
+                {
+                    <button type="button" @onclick="() => Remove(row)">Remove measurement</button>
+                }
+            </fieldset>
+        }
+    </section>
+}
 @if (Legacy.Any())
 {
     <section class="graded-editor" data-testid="objective-legacy-grades">
-        <h3>Other and unclassified observations</h3>
+        <h3>Historical observations (unclassified)</h3>
         <p>Historical entries retain their original labels and values.</p>
         @foreach (var row in Legacy)
         {
             <fieldset class="graded-editor__row" @key="row.EditorRowId">
-                <legend>@row.BodyPart — @row.Name (@(row.IsAuthoredOther ? "Other measurement" : "Historical, unclassified"))</legend>
+                <legend>@row.BodyPart — @(string.IsNullOrWhiteSpace(row.Name) ? row.MovementId : row.Name) (Historical, unclassified)</legend>
                 <p>Recorded type: @row.MetricType · Side: @(row.Side ?? "not recorded") · Unit: @(row.Unit ?? "not recorded")</p>
                 <p>Reference: @(row.NormValue ?? "not recorded") · Previous: @(row.PreviousValue ?? "not recorded")</p>
                 <p>Recorded value: @row.GetMeasurementResult()</p>
@@ -83,8 +108,9 @@
     [Parameter] public BodyRegionCatalog? Catalog { get; set; }
     [Parameter] public bool IsReadOnly { get; set; }
     private static string KindLabel(MetricType kind) => kind == MetricType.MMT ? "MMT" : "joint mobility";
-    private IEnumerable<ObjectiveMetricRowEntry> Structured(MetricType kind) => Rows.Where(r => r.MetricType == kind && !string.IsNullOrWhiteSpace(r.MovementId));
-    private IEnumerable<ObjectiveMetricRowEntry> Legacy => Rows.Where(r => r.MetricType == MetricType.Other || r.MetricType == MetricType.MMT && string.IsNullOrWhiteSpace(r.MovementId));
+    private IEnumerable<ObjectiveMetricRowEntry> Structured(MetricType kind) => Rows.Where(r => r.MetricType == kind && !r.IsHistorical && !string.IsNullOrWhiteSpace(r.MovementId));
+    private IEnumerable<ObjectiveMetricRowEntry> AuthoredOther => Rows.Where(r => r.MetricType == MetricType.Other && r.IsAuthoredOther);
+    private IEnumerable<ObjectiveMetricRowEntry> Legacy => Rows.Where(r => r.IsHistorical);
     private IEnumerable<RomMovementDefinition> Movements => Catalog is null || Catalog.BodyPart != Region ? []
         : Catalog.NormalRangeOfMotionOptions.Where(label => ObjectiveMetricDimensions.AppliesToRegion(Region, label)).Select(label => ObjectiveMetricDimensions.FromCatalog(Region, label, Catalog.NormalRangeOfMotion));
     private Task AddMmt(RomMovementDefinition movement)
@@ -104,7 +130,8 @@
 
     private static bool CanRemove(ObjectiveMetricRowEntry row, IReadOnlyList<ObjectiveMetricRowEntry> rows)
     {
-        if (string.IsNullOrWhiteSpace(row.MovementId)) return false;
+        if (row.MetricType == MetricType.Other) return row.IsAuthoredOther;
+        if (row.IsHistorical || string.IsNullOrWhiteSpace(row.MovementId)) return false;
         if (row.MetricType == MetricType.JointMobility) return true;
         var key = ObjectiveMetricDimensions.Key(row.Dimensions());
         return row.MetricType == MetricType.MMT && !rows.Any(candidate =>
@@ -124,7 +151,7 @@
     private Task Update(ObjectiveMetricRowEntry row, Action<ObjectiveMetricRowEntry> update) => Edit(rows =>
     {
         var current = rows.Find(candidate => candidate.EditorRowId == row.EditorRowId);
-        if (current is not null) update(current);
+        if (current is not null && current.MetricType == row.MetricType && !current.IsHistorical) update(current);
     });
 
     private Task Edit(Action<List<ObjectiveMetricRowEntry>> edit) =>

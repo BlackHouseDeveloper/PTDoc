@@ -37,10 +37,8 @@ public static class ObjectiveMetricPersistence
         try { objective = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(contentJson, JsonOptions)?.Objective; }
         catch (JsonException) { /* Legacy notes can contain only relational observations. */ }
         if (objective?.MeasurementSchemaVersion is not null) return [];
-        var missing = new[] { MetricType.MMT, MetricType.Other, MetricType.JointMobility }
-            .Except((objective?.Metrics ?? []).OfType<ObjectiveMetricInputV2>().Select(m => m.MetricType)).ToArray();
-        if (missing.Length == 0) return [];
-        var rows = await db.ObjectiveMetrics.AsNoTracking().Where(m => m.NoteId == noteId && missing.Contains(m.MetricType))
+        var rows = await db.ObjectiveMetrics.AsNoTracking().Where(m => m.NoteId == noteId &&
+            (m.MetricType == MetricType.MMT || m.MetricType == MetricType.Other || m.MetricType == MetricType.JointMobility))
             .OrderBy(m => m.Id).ToListAsync(ct);
         return rows.Select(ObjectiveMetricInputV2.FromMetric).ToList();
     }
@@ -81,6 +79,7 @@ public static class ObjectiveMetricPersistence
                 && m.Note.DateOfService < note.DateOfService && m.Value != "")
             .Select(m => new
             {
+                m.NoteId,
                 m.BodyPart,
                 m.MetricType,
                 m.MovementId,
@@ -91,6 +90,20 @@ public static class ObjectiveMetricPersistence
                 m.Value,
                 m.Note!.DateOfService
             }).ToListAsync(ct);
+        // A typed MMT value and movement ID alone cannot establish the original scale.
+        var strengthKeys = missing.Where(row => row.MetricType == MetricType.MMT).Select(ObjectiveMetricDimensions.Key).ToHashSet();
+        var noteIds = history.Where(m => m.MetricType == MetricType.MMT && strengthKeys.Contains(
+            ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType, m.MovementId, m.Name, m.Side, m.MotionMode, m.Unit)))
+            .Select(m => m.NoteId).Distinct().ToArray();
+        if (noteIds.Length > 0)
+        {
+            var notes = await db.ClinicalNotes.AsNoTracking().Where(n => noteIds.Contains(n.Id))
+                .Select(n => new { n.Id, n.ContentJson }).ToListAsync(ct);
+            var confirmed = notes.SelectMany(n => ObjectiveMetricDimensions.RecordedStrengthGrades(n.ContentJson)
+                .Select(row => (n.Id, Key: ObjectiveMetricDimensions.Key(row), row.Value))).ToHashSet();
+            history.RemoveAll(m => m.MetricType == MetricType.MMT && !confirmed.Contains((m.NoteId,
+                ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType, m.MovementId, m.Name, m.Side, m.MotionMode, m.Unit), m.Value)));
+        }
         var byCell = history.Where(m => !GradedObservations.IsGraded(m.MetricType) || !string.IsNullOrWhiteSpace(m.MovementId)).ToLookup(m => ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType,
             m.MovementId, m.Name, m.Side, m.MotionMode, m.Unit));
         // Older non-ROM rows lack a movement name. Match only when both ends

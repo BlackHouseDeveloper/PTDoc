@@ -726,8 +726,7 @@
         return entries.Count == 0 ? EmptyState : string.Join(" • ", entries);
     }
 
-    private static bool IsUnclassified(ObjectiveMetricRowEntry row) =>
-        row.MetricType == MetricType.Other && !row.IsAuthoredOther || row.MetricType == MetricType.MMT && string.IsNullOrWhiteSpace(row.MovementId);
+    private static bool IsUnclassified(ObjectiveMetricRowEntry row) => row.IsHistorical;
 
     private string GetGradedSummary(MetricType kind)
     {

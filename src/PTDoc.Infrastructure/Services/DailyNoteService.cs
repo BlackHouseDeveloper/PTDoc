@@ -151,18 +151,9 @@ public class DailyNoteService : IDailyNoteService
         var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_db, note,
             JsonSerializer.Serialize(workspace, _json), ct);
         if (existingWorkspace is null && note is not null && TryReadLegacyDailyMeasures(note.ContentJson) is { Count: > 0 } legacy)
-        {
-            // A legacy Daily note can have observations in either store. Count matching copies only once.
-            var unmatched = legacy.Select(row => JsonSerializer.Serialize(row, _json)).ToList();
-            foreach (var stored in savedGrades)
-            {
-                if (!unmatched.Remove(JsonSerializer.Serialize(stored, _json)))
-                    legacy.Add(stored);
-            }
-            savedGrades = legacy;
-        }
-        var savedMetrics = existingWorkspace?.Objective?.Metrics;
-        PreserveHistoricalOtherRows(workspace.Objective.Metrics, savedMetrics is { Count: > 0 } ? savedMetrics : savedGrades);
+            savedGrades = ObjectiveMetricDimensions.SavedMeasurements(new WorkspaceObjectiveV2 { Metrics = legacy }, savedGrades);
+        var savedMetrics = ObjectiveMetricDimensions.SavedMeasurements(existingWorkspace?.Objective, savedGrades);
+        PreserveHistoricalOtherRows(workspace.Objective.Metrics, savedMetrics);
         var contentJson = JsonSerializer.Serialize(workspace, _json);
         IReadOnlyList<string> dimensionErrors = rawContent is null ? [] : ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, rawContent, savedGrades);
         if (dimensionErrors.Count == 0)
@@ -369,9 +360,10 @@ public class DailyNoteService : IDailyNoteService
     public async Task<DailyNoteResponse?> GetByIdAsync(Guid noteId, CancellationToken ct = default)
     {
         var note = await _db.ClinicalNotes
+            .Include(n => n.ObjectiveMetrics)
             .FirstOrDefaultAsync(n => n.Id == noteId && n.NoteType == NoteType.Daily && !n.IsAddendum, ct);
         if (note == null) return null;
-        var dto = DeserializeStoredDailyContent(note.ContentJson, note.DateOfService);
+        var dto = DeserializeStoredDailyContent(note.ContentJson, note.DateOfService, note.ObjectiveMetrics);
         var taxonomySelectionsByNoteId = await LoadTreatmentTaxonomySelectionsByNoteIdAsync([note.Id], ct);
         ApplyTreatmentTaxonomySelections(dto, taxonomySelectionsByNoteId, note.Id);
         return new DailyNoteResponse
@@ -389,6 +381,7 @@ public class DailyNoteService : IDailyNoteService
     public async Task<List<DailyNoteResponse>> GetForPatientAsync(Guid patientId, int limit = 30, CancellationToken ct = default)
     {
         var notes = await _db.ClinicalNotes
+            .Include(n => n.ObjectiveMetrics)
             .Where(n => n.PatientId == patientId && n.NoteType == NoteType.Daily && !n.IsAddendum)
             .OrderByDescending(n => n.DateOfService)
             .Take(limit)
@@ -397,7 +390,7 @@ public class DailyNoteService : IDailyNoteService
 
         return notes.Select(n =>
         {
-            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService);
+            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService, n.ObjectiveMetrics);
             ApplyTreatmentTaxonomySelections(dto, taxonomySelectionsByNoteId, n.Id);
             return new DailyNoteResponse
             {
@@ -429,6 +422,7 @@ public class DailyNoteService : IDailyNoteService
 
         var noteQuery = _db.ClinicalNotes
             .AsNoTracking()
+            .Include(n => n.ObjectiveMetrics)
             .Where(n => n.NoteType == NoteType.Daily && !n.IsAddendum && matchingIds.Contains(n.Id));
 
         if (patientId.HasValue)
@@ -442,7 +436,7 @@ public class DailyNoteService : IDailyNoteService
 
         return notes.Select(n =>
         {
-            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService);
+            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService, n.ObjectiveMetrics);
             ApplyTreatmentTaxonomySelections(dto, taxonomySelectionsByNoteId, n.Id);
             return new DailyNoteResponse
             {
@@ -769,7 +763,8 @@ public class DailyNoteService : IDailyNoteService
         }
     }
 
-    private static DailyNoteContentDto DeserializeStoredDailyContent(string? contentJson, DateTime dateOfService)
+    private static DailyNoteContentDto DeserializeStoredDailyContent(string? contentJson, DateTime dateOfService,
+        IEnumerable<ObjectiveMetric>? stored = null)
     {
         var normalizedContentJson = NoteWriteService.NormalizeContentJson(
             NoteType.Daily,
@@ -780,12 +775,22 @@ public class DailyNoteService : IDailyNoteService
         if (TryDeserializeWorkspacePayload(normalizedContentJson, out var workspacePayload) &&
             workspacePayload is not null)
         {
+            workspacePayload.Objective.Metrics = ObjectiveMetricDimensions.SavedMeasurements(workspacePayload.Objective,
+                stored?.Select(ObjectiveMetricInputV2.FromMetric));
             return MapWorkspaceDailyContent(workspacePayload);
         }
 
-        return string.IsNullOrWhiteSpace(normalizedContentJson)
+        var daily = string.IsNullOrWhiteSpace(normalizedContentJson)
             ? new DailyNoteContentDto()
             : JsonSerializer.Deserialize<DailyNoteContentDto>(normalizedContentJson, _json) ?? new DailyNoteContentDto();
+        if (stored is not null && daily.MeasurementSchemaVersion is null)
+        {
+            var legacy = TryReadLegacyDailyMeasures(normalizedContentJson) ?? [];
+            var merged = ObjectiveMetricDimensions.SavedMeasurements(new WorkspaceObjectiveV2 { Metrics = legacy },
+                stored.Select(ObjectiveMetricInputV2.FromMetric));
+            daily.ObjectiveMeasures.AddRange(merged.Skip(legacy.Count).Select(MapObjectiveMetric).OfType<ObjectiveMeasureEntryDto>());
+        }
+        return daily;
     }
 
     private static DailyNoteContentDto DeserializeRequestDailyContent(JsonElement content, DateTime dateOfService)
@@ -1103,6 +1108,7 @@ public class DailyNoteService : IDailyNoteService
         return new ObjectiveMeasureEntryDto
         {
             AuthoredOtherFromWorkspace = metric.IsAuthoredOther,
+            IsLegacyMmt = metric.IsLegacyMmt,
             MeasureType = metric.MetricType switch
             {
                 MetricType.MMT => (int)ObjectiveMeasureType.MMT,
@@ -1137,6 +1143,7 @@ public class DailyNoteService : IDailyNoteService
         return new ObjectiveMetricInputV2
         {
             IsAuthoredOther = metric.MeasureType == (int)ObjectiveMeasureType.Other && metric.AuthoredOtherFromWorkspace != false,
+            IsLegacyMmt = metric.IsLegacyMmt,
             Name = metric.Specificity ?? string.Empty,
             MovementId = metric.MovementId,
             MotionMode = metric.MotionMode,

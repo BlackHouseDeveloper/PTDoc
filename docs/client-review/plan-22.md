@@ -36,6 +36,18 @@ The December 20 review pass found nine threads, five replies, seven review submi
 
 The persisted authored-Other flag is omitted when false. The parent JSON supplies this distinction for direct edits and the workspace mapper carries it through save/reload. This uses the existing database schema. Prior to this flag an ordinary Other measurement and an ambiguous historical observation could be identical. Existing rows retain their classification.
 
+### Follow-up review at `f9e82db3`
+
+All three new Copilot findings were valid. The review summary repeats the inline findings. The nine earlier threads were resolved on published revisions.
+
+| Finding | Evidence and correction |
+| --- | --- |
+| [MMT with a Plan 21 movement ID](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4995927700) | Plan 21 did not validate the grade catalog. The editor and validator used the ID alone to infer structured strength. Schema-v1 MMT now stays unclassified. An identified row carries its origin in the note JSON through promotion. Writes must match each historical copy exactly. Only confirmed schema-v2 strength values supply prior grades. |
+| [Mixed JSON and typed history](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4995927751) | A nonempty JSON list excluded typed-only observations before workspace replacement. Load, validation, Daily projection and export now reconcile unversioned grades one copy at a time. Versioned lists remain authoritative, including an empty list. |
+| [Authored Other observations](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4995927780) | The editor grouped authored rows with read-only history. Drafts now support editing the name and prior and current values, plus explicit removal by editor ID. Signed notes and historical observations stay read-only. |
+
+The JSON flag `isLegacyMmt` is omitted when false. It preserves classification when a draft acquires new graded observations. No database column, conversion or catalog change is needed.
+
 ## Development specification
 
 ### User Problem
@@ -92,9 +104,13 @@ The former stack reported 203 and later 217 focused tests, a Web Debug build, sy
 
 **December 16 follow-up.** The Release build completed and the saved TRX files record 658 focused passes and 3,112 Core CI passes, both with zero failures or skips. The fail-fast sequence reached PostgreSQL after the category, format, SQLite and SQL Server steps. Following a disk-space interruption, the saved retry completed with no PostgreSQL model drift, successful migration, five passing smoke tests and all three Chromium widths passing in 38.7 seconds.
 
-**December 20 verification.** The Release build passed with all 659 focused tests and 3,113 Core CI tests. These cover mixed legacy Daily storage, direct Other collisions, metadata preservation during schema promotion and the movement ID display fallback. RBAC passed 82 tests, Tenancy 89, OfflineSync 132 and Compliance 132. All nine format checks passed.
+**December 20 baseline at `f9e82db3`.** The Release build passed with all 659 focused tests and 3,113 Core CI tests. These cover mixed legacy Daily storage, direct Other collisions, metadata preservation during schema promotion and the movement ID display fallback. RBAC passed 82 tests, Tenancy 89, OfflineSync 132 and Compliance 132. All nine format checks passed.
 
 SQLite, SQL Server and PostgreSQL showed no model drift and applied their migrations. SQLite and SQL Server each passed both applicable smoke tests. The three PostgreSQL-specific cases skipped on those providers ran successfully as part of the five PostgreSQL passes. The Debug API and Web builds passed. Chromium passed at 390, 768 and 1440 px in 25.5 seconds, including side-specific group names and explicit MMT removal followed by save and reload. Manual screen-reader and native device testing remain separate acceptance checks.
+
+**December 21 verification of the three follow-up fixes.** The Release build passed, with 668 focused tests and 3,121 Core CI tests passing and no skips. RBAC passed 82 tests, Tenancy 89, OfflineSync 133 and Compliance 132. After correcting whitespace in three test files, all nine format checks passed. The regression suites cover schema promotion, mixed storage, direct API and Daily writes, offline sync, prior grades, signing review and export. Component tests cover editing and removing authored Other rows, delayed callbacks and read-only historical observations.
+
+All three providers applied migrations with no model drift. SQLite and SQL Server each passed two applicable smoke tests. The three PostgreSQL-only cases skipped on those providers passed as part of the five PostgreSQL tests. The Debug API and Web builds passed. Synthetic Chromium checks passed at 390, 768 and 1440 px in 23.5 seconds. Native device and manual screen-reader checks remain separate.
 
 ### Release build, regressions and formatting
 

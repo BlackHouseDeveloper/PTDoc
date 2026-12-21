@@ -48,6 +48,9 @@ public abstract class ObjectiveEditorRow
 
 public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
 {
+    public bool IsLegacyMmt { get; set; }
+    internal bool IsHistorical => MetricType == MetricType.Other && !IsAuthoredOther ||
+        MetricType == MetricType.MMT && (IsLegacyMmt || string.IsNullOrWhiteSpace(MovementId));
     public bool IsAuthoredOther { get; set; }
     public string? MovementId { get; set; }
     public RomMotionMode? MotionMode { get; set; }
@@ -68,6 +71,7 @@ public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
     {
         BodyPart = Enum.TryParse<BodyPart>(BodyPart, out var region) ? region : PTDoc.Core.Models.BodyPart.Other,
         MetricType = MetricType,
+        IsLegacyMmt = IsLegacyMmt,
         MovementId = MovementId,
         Name = Name,
         Side = Side,

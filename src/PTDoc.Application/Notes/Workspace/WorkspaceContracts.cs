@@ -280,8 +280,18 @@ public sealed class SubjectNarrativeContextV2
     public string? PatientHistorySummary { get; set; }
 }
 
-public sealed class WorkspaceObjectiveV2
+public sealed class WorkspaceObjectiveV2 : IJsonOnDeserialized
 {
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        // Plan 21 could give a movement ID to a combined-scale entry. Carry its
+        // origin across a later promotion to v2, even when the value looks valid.
+        if (MeasurementSchemaVersion != 1 || Metrics is null) return;
+        foreach (var row in Metrics)
+            if (row?.MetricType == MetricType.MMT && !string.IsNullOrWhiteSpace(row.MovementId))
+                row.IsLegacyMmt = true;
+    }
+
     private List<ObjectiveMetricInputV2> _metrics = new();
     internal bool ReceivedMetricsList { get; private set; }
     public int? MeasurementSchemaVersion { get; set; }
@@ -307,6 +317,10 @@ public sealed class WorkspaceObjectiveV2
 
 public sealed class ObjectiveMetricInputV2
 {
+    // Only an exact saved copy can claim this designation on write.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsLegacyMmt { get; set; }
+
     // Old records omit this flag. Only an explicit Other observation carries it.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsAuthoredOther { get; set; }

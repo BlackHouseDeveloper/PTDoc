@@ -85,6 +85,71 @@ public sealed class GradedObservationTests
     }
 
     [Fact]
+    public void IdentifiedV1MmtStaysUnclassifiedThroughEditsAndPromotionAndCannotBeForged()
+    {
+        var old = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        old.Value = GradedObservations.Grades(MetricType.JointMobility)[2];
+        old.PreviousValue = "original free text";
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = 1, Metrics = [old] } };
+        var saved = JsonSerializer.Serialize(payload);
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, saved));
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(null, saved));
+        var mapper = new NoteWorkspacePayloadMapper(new IntakeReferenceDataCatalogService(), new OutcomeMeasureRegistry());
+        var ui = mapper.MapToUiPayload(payload);
+        Assert.True(Assert.Single(ui.Objective.Metrics).IsLegacyMmt);
+        var echo = mapper.MapToV2Payload(ui, NoteType.Evaluation);
+        Assert.Equal(1, echo.Objective.MeasurementSchemaVersion);
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, JsonSerializer.Serialize(echo)));
+
+        ui.Objective.Metrics.Add(new() { BodyPart = "Cervical", MetricType = MetricType.JointMobility, MovementId = "joint:1", Unit = "grade" });
+        var upgraded = mapper.MapToV2Payload(ui, NoteType.Evaluation);
+        Assert.Equal(2, upgraded.Objective.MeasurementSchemaVersion);
+        var promoted = JsonSerializer.Serialize(upgraded);
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, promoted));
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(promoted, promoted));
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(null, promoted));
+        var legacy = Assert.Single(upgraded.Objective.Metrics, m => m.MetricType == MetricType.MMT);
+        Assert.True(GradedObservations.IsUnclassified(legacy));
+        Assert.False(GradedObservations.IsStructured(legacy));
+        Assert.Equal((old.MovementId, old.Value, old.PreviousValue), (legacy.MovementId, legacy.Value, legacy.PreviousValue));
+        var export = new ClinicalDocumentHierarchyBuilder(new IntakeReferenceDataCatalogService()).Build(
+            new NoteExportDto { NoteType = NoteType.Daily, ContentJson = promoted });
+        var text = JsonSerializer.Serialize(export);
+        Assert.Contains("Historical, unclassified: Flexion", text);
+        Assert.Contains("original free text", text);
+        Assert.DoesNotContain("Manual Muscle Testing Table", text);
+        legacy.Value = GradedObservations.Grades(MetricType.MMT)[2];
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(promoted, JsonSerializer.Serialize(upgraded)));
+        legacy.IsLegacyMmt = false;
+        legacy.PreviousValue = null;
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(promoted, JsonSerializer.Serialize(upgraded)));
+    }
+
+    [Fact]
+    public void MixedStorageMatchesSpecificCopiesBeforeOlderRowsWithMissingLabels()
+    {
+        var objective = new WorkspaceObjectiveV2
+        {
+            Metrics =
+            [
+                new() { MetricType = MetricType.Other, Name = "First", Value = "same" },
+                new() { MetricType = MetricType.Other, Name = "Second", Value = "same" }
+            ]
+        };
+        ObjectiveMetricInputV2[] typed =
+        [
+            new() { MetricType = MetricType.Other, Value = "same" },
+            new() { MetricType = MetricType.Other, Name = "First", Value = "same" },
+            new() { MetricType = MetricType.MMT, MovementId = "knee:flexion", Value = "unknown" }
+        ];
+        var merged = ObjectiveMetricDimensions.SavedMeasurements(objective, typed);
+        Assert.Equal(new[] { "First", "Second", "" }, merged.Select(m => m.Name));
+        Assert.True(merged[2].IsLegacyMmt);
+        objective.MeasurementSchemaVersion = 2;
+        Assert.Equal(2, ObjectiveMetricDimensions.SavedMeasurements(objective, typed).Count);
+    }
+
+    [Fact]
     public void AnAuthoredOtherMarkerCannotReclassifyAnExistingHistoricalRow()
     {
         var row = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, Value = "archived" };

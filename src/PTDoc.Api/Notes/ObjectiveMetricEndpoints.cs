@@ -278,7 +278,7 @@ public static class ObjectiveMetricEndpoints
     {
         var createWithMetadata = original is null && updated is not null &&
             (updated.MetricType == MetricType.Other || updated.MovementId is not null);
-        var requiresJson = createWithMetadata || original?.MetricType == MetricType.Other || updated?.MetricType == MetricType.Other;
+        var requiresJson = createWithMetadata || original?.MetricType is MetricType.Other or MetricType.MMT || updated?.MetricType == MetricType.Other;
         JsonObject? root;
         try { root = JsonNode.Parse(note.ContentJson, new JsonNodeOptions { PropertyNameCaseInsensitive = true }) as JsonObject; }
         catch (JsonException) { return requiresJson ? MeasurementConflict() : null; }
@@ -353,6 +353,18 @@ public static class ObjectiveMetricEndpoints
         {
             var matches = recorded.Where(pair => Matches(pair.Value, original, false)).Take(2).ToArray();
             if (matches.Length == 1) row = matches[0].Key;
+        }
+
+        var hasGradingSchema = objective["measurementSchemaVersion"] is JsonValue marker &&
+            marker.TryGetValue<int>(out var measurementVersion) && measurementVersion == 2;
+        if (original?.MetricType == MetricType.MMT &&
+            (!hasGradingSchema || row is null || recorded[row].IsLegacyMmt))
+            return Results.Conflict(new { error = "Preserve the original unclassified observation." });
+        if (createWithMetadata && !hasGradingSchema)
+        {
+            foreach (var (entry, saved) in recorded)
+                if (saved.MetricType == MetricType.MMT && !string.IsNullOrWhiteSpace(saved.MovementId))
+                    entry["isLegacyMmt"] = true;
         }
 
         // Include relational-only historical rows reconciled above in the pre-insert snapshot.

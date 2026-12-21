@@ -1361,8 +1361,10 @@ public class DailyNoteServiceTests : IDisposable
         Assert.False((await _service.SaveDraftAsync(request)).IsValid);
     }
 
-    [Fact]
-    public async Task LegacyDailyUpgradePreservesTypedOnlyOtherWithoutDoubleCountingSharedRows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyDailyUpgradePreservesTypedOnlyOtherWithoutDoubleCountingSharedRows(bool workspaceJson)
     {
         var patient = await CreatePatientAsync();
         var request = BuildRequest(patient.Id);
@@ -1370,10 +1372,18 @@ public class DailyNoteServiceTests : IDisposable
         var noteId = created.DailyNote!.NoteId;
         var note = await _db.ClinicalNotes.SingleAsync(n => n.Id == noteId);
         request.Content.ObjectiveMeasures = [Other("shared")];
-        note.ContentJson = JsonSerializer.Serialize(new { objectiveMeasures = request.Content.ObjectiveMeasures });
+        note.ContentJson = workspaceJson
+            ? JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+            {
+                NoteType = NoteType.Daily,
+                Objective = new() { Metrics = [new() { MetricType = MetricType.Other, Value = "shared" }] }
+            })
+            : JsonSerializer.Serialize(new { objectiveMeasures = request.Content.ObjectiveMeasures });
         foreach (var value in new[] { "shared", "typed only" })
             _db.ObjectiveMetrics.Add(new ObjectiveMetric { NoteId = noteId, BodyPart = BodyPart.Other, MetricType = MetricType.Other, Value = value });
         await _db.SaveChangesAsync();
+        var read = (await _service.GetByIdAsync(noteId))!;
+        Assert.Equal(new[] { "shared", "typed only" }, read.Content.ObjectiveMeasures.Select(row => row.Value));
 
         request.Content.MeasurementSchemaVersion = 2;
         request.Content.ObjectiveMeasures.Add(Other("new"));
@@ -1389,6 +1399,35 @@ public class DailyNoteServiceTests : IDisposable
         Assert.Equal(new[] { "shared", "typed only" }, rows.Where(row => !row.IsAuthoredOther).Select(row => row.Value));
 
         static ObjectiveMeasureEntryDto Other(string value) => new() { MeasureType = (int)ObjectiveMeasureType.Other, Value = value };
+    }
+
+    [Fact]
+    public async Task DailyReadAndPromotionKeepAnIdentifiedV1MmtUnclassified()
+    {
+        var patient = await CreatePatientAsync();
+        var request = BuildRequest(patient.Id);
+        var created = await _service.SaveDraftAsync(request);
+        var note = await _db.ClinicalNotes.SingleAsync(n => n.Id == created.DailyNote!.NoteId);
+        var historical = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        historical.Value = "old scale";
+        historical.PreviousValue = "prior";
+        note.ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new() { MeasurementSchemaVersion = 1, Metrics = [historical] }
+        });
+        await _db.SaveChangesAsync();
+        var read = (await _service.GetByIdAsync(note.Id))!;
+        Assert.True(Assert.Single(read.Content.ObjectiveMeasures).IsLegacyMmt);
+        request.Content.MeasurementSchemaVersion = 2;
+        request.Content.ObjectiveMeasures = read.Content.ObjectiveMeasures;
+        var saved = await _service.SaveDraftAsync(request);
+        Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
+        var reloaded = Assert.Single((await _service.GetByIdAsync(note.Id))!.Content.ObjectiveMeasures);
+        Assert.True(reloaded.IsLegacyMmt);
+        Assert.Equal(("old scale", "prior", "knee:flexion"), (reloaded.Value, reloaded.BaselineValue, reloaded.MovementId));
+        request.Content.ObjectiveMeasures[0].Value = "changed";
+        Assert.False((await _service.SaveDraftAsync(request)).IsValid);
     }
 
     [Fact]

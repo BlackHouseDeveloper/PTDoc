@@ -461,7 +461,7 @@
                 foreach (var row in _vm.Metrics.Skip(firstSeed))
                 {
                     var key = ObjectiveMetricDimensions.Key(row.Dimensions());
-                    var prior = previous.Find(item => item.MetricType == MetricType.MMT &&
+                    var prior = previous.Find(item => item.MetricType == MetricType.MMT && !item.IsHistorical &&
                         ObjectiveMetricDimensions.Key(item.Dimensions()) == key);
                     if (prior is not null) row.EditorRowId = prior.EditorRowId;
                 }

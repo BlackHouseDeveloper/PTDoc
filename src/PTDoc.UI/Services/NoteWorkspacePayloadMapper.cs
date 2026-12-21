@@ -156,6 +156,7 @@ public sealed class NoteWorkspacePayloadMapper
                         ReferenceVersion = metric.ReferenceVersion,
 
                         IsAuthoredOther = metric.IsAuthoredOther,
+                        IsLegacyMmt = metric.IsLegacyMmt,
                         MetricType = metric.MetricType,
                         Value = metric.Value,
                         PreviousValue = metric.PreviousValue,
@@ -470,7 +471,7 @@ public sealed class NoteWorkspacePayloadMapper
         preservedPayload.Objective.PrimaryBodyPart = primaryBodyPart;
         if (payload.Objective.Metrics.Any(row => row.MotionMode.HasValue || row.MovementId is not null))
             preservedPayload.Objective.MeasurementSchemaVersion ??= 1;
-        if (payload.Objective.Metrics.Any(row => GradedObservations.IsGraded(row.MetricType) && !string.IsNullOrWhiteSpace(row.MovementId))
+        if (payload.Objective.Metrics.Any(row => GradedObservations.IsGraded(row.MetricType) && !row.IsHistorical && !string.IsNullOrWhiteSpace(row.MovementId))
             && preservedPayload.Objective.MeasurementSchemaVersion is null or 1)
             preservedPayload.Objective.MeasurementSchemaVersion = 2;
         preservedPayload.Objective.Metrics = MapObjectiveMetrics(
@@ -867,6 +868,7 @@ public sealed class NoteWorkspacePayloadMapper
             BodyPart = !string.IsNullOrWhiteSpace(row.BodyPart) ? ParseBodyPart(row.BodyPart)
                 : row.MetricType is MetricType.MMT or MetricType.Other ? BodyPart.Other : defaultBodyPart,
             IsAuthoredOther = row.IsAuthoredOther,
+            IsLegacyMmt = row.IsLegacyMmt,
             MetricType = row.MetricType,
             Value = row.MetricType is MetricType.MMT or MetricType.JointMobility or MetricType.Other ? row.Value : row.Value.Trim(),
             PreviousValue = row.PreviousValue,

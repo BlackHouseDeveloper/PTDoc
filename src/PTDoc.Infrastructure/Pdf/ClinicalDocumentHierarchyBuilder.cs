@@ -488,14 +488,13 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
 
     private static ClinicalDocumentNode? BuildGradedObservationTable(NoteExportDto noteData, NoteWorkspaceV2Payload? workspace, MetricType kind)
     {
-        var recorded = (workspace?.Objective.Metrics ?? []).OfType<ObjectiveMetricInputV2>();
-        var metrics = recorded.Concat(noteData.StoredLegacyGrades.Where(row =>
-            workspace?.Objective.MeasurementSchemaVersion is null && !recorded.Any(m => m.MetricType == row.MetricType)));
+        var metrics = ObjectiveMetricDimensions.SavedMeasurements(workspace?.Objective, noteData.StoredLegacyGrades)
+            .OfType<ObjectiveMetricInputV2>();
         var rows = metrics.Where(m => kind == MetricType.Other
                 ? GradedObservations.IsUnclassified(m)
                 : m.MetricType == kind && GradedObservations.IsStructured(m))
             .Select(m => Row(m.BodyPart.ToString(), kind == MetricType.Other
-                    ? $"{(m.IsAuthoredOther ? "Other measurement" : "Historical, unclassified")}: {m.Name}"
+                    ? $"{(m.IsAuthoredOther ? "Other measurement" : "Historical, unclassified")}: {(string.IsNullOrWhiteSpace(m.Name) ? m.MovementId : m.Name)}"
                     : string.IsNullOrWhiteSpace(m.Name) ? m.MovementId : m.Name,
                 m.Side ?? (GradedObservations.IsStructured(m) ? "Unsided" : "Side not recorded"),
                 Fallback(m.NormValue), Fallback(m.PreviousValue), Fallback(m.Value), Fallback(m.Unit),

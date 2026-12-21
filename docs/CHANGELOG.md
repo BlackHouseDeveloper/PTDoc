@@ -9,12 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed - Plan 22 strength and joint mobility
 
+- MMT observations saved under measurement schema v1 stay unclassified even when they have movement IDs. The workspace preserves the original values through schema upgrades and excludes them from prior strength grades.
+- Unversioned notes retain historical grades found only in typed storage alongside JSON measurements. Shared copies count once and repeated historical observations retain their original count.
+- Clinicians can edit the name and previous and current values of authored Other measurements in a draft or explicitly remove them. Historical observations and signed notes remain read-only.
+- December 21 verification passed 668 focused tests, 3,121 Core CI tests, the RBAC, Tenancy, OfflineSync and Compliance suites, all nine formatting checks, and migration and applicable smoke checks on all three providers. Chromium passed at 390, 768 and 1440 px.
 - The direct metric API accepts a movement ID for MMT and joint mobility and preserves it in both the note JSON and typed rows. When upgrading a note, the API retains the original IDs and recorded metadata of matched legacy measurements.
 - Newly authored Other measurements support draft edits and deletion. Daily saves preserve historical observations from both JSON and typed storage. The direct API returns a conflict if a write would make two Other observations indistinguishable.
 - Strength and joint fieldset legends identify the side. The editor and export show the movement ID when a graded row has no name. Clinicians can explicitly remove an MMT row once its final matching ROM observation is gone.
 - Objective now uses separate manual muscle testing and joint-mobility scales. Selecting a ROM movement seeds a blank strength grade for each applicable side. Entered strength grades survive ROM removal, and clinicians can remove an individual joint assessment.
 - Measurement schema v2 preserves kind, side, current and previous grades, source, and recorded status through workspace, Daily and offline saves, signing review, and export. Historical combined observations retain their original values and appear as unclassified. This uses the existing Plan 21 columns on all three providers. [Plan 22 verification](client-review/plan-22.md#verification-handoff)
-- December 20 verification passed 659 focused tests, 3,113 Core CI tests, the RBAC, Tenancy, OfflineSync and Compliance suites, and all nine formatting checks. All three providers passed migration and applicable smoke checks. Chromium passed at 390, 768 and 1440 px.
+- At `f9e82db3`, December 20 verification passed 659 focused tests, 3,113 Core CI tests, the RBAC, Tenancy, OfflineSync and Compliance suites, and all nine formatting checks. All three providers passed migration and applicable smoke checks. Chromium passed at 390, 768 and 1440 px.
 - At `9057affe`, the local Release build and all 649 focused tests passed, including queued edits after joint removal. Release Core CI passed all 3,103 tests, and the RBAC, Tenancy, OfflineSync and Compliance runs passed. All project format checks and both applicable SQLite smoke tests passed. SQL Server and PostgreSQL passed their applicable migration and smoke checks. Synthetic Chromium verification passed at 390, 768 and 1440 px. The full Debug suite passed 3,695 tests and skipped three PostgreSQL-specific cases.
 
 ### Changed - Plan 21 range of motion

@@ -60,6 +60,53 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
     }
 
     [Fact]
+    public async Task DirectPromotionPreservesIdentifiedV1MmtAndBlocksChangesToItsOriginalGrade()
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var old = new ObjectiveMetricInputV2
+        {
+            BodyPart = BodyPart.Cervical,
+            MetricType = MetricType.MMT,
+            MovementId = "cervical:flexion",
+            Value = GradedObservations.Grades(MetricType.JointMobility)[2],
+            Unit = "grade"
+        };
+        var (_, note, metric) = await SeedMeasuredNoteAsync(new()
+        {
+            Objective = new() { MeasurementSchemaVersion = 1, Metrics = [old] }
+        });
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stored = await db.ObjectiveMetrics.SingleAsync(m => m.Id == metric.Id);
+            stored.MovementId = old.MovementId;
+            stored.Unit = old.Unit;
+            await db.SaveChangesAsync();
+        }
+        var path = $"/api/v1/notes/{note.Id}/objective-metrics";
+        using var edited = await client.PutAsJsonAsync($"{path}/{metric.Id}", new { Value = GradedObservations.Grades(MetricType.MMT)[3] });
+        Assert.Equal(HttpStatusCode.Conflict, edited.StatusCode);
+        using var added = await client.PostAsJsonAsync(path, new CreateObjectiveMetricRequest
+        {
+            BodyPart = BodyPart.Cervical,
+            MetricType = MetricType.JointMobility,
+            MovementId = "joint:1",
+            Value = old.Value,
+            Unit = "grade"
+        });
+        Assert.Equal(HttpStatusCode.Created, added.StatusCode);
+        using var deleted = await client.DeleteAsync($"{path}/{metric.Id}");
+        Assert.Equal(HttpStatusCode.Conflict, deleted.StatusCode);
+        var saved = await ReadStoredNoteAsync(note.Id);
+        var objective = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Objective;
+        Assert.Equal(2, objective.MeasurementSchemaVersion);
+        var historical = Assert.Single(objective.Metrics, row => row.MetricType == MetricType.MMT);
+        Assert.True(historical.IsLegacyMmt);
+        Assert.Equal((old.MovementId, old.Value), (historical.MovementId, historical.Value));
+        Assert.Equal(old.Value, Assert.Single(saved.ObjectiveMetrics, row => row.Id == metric.Id).Value);
+    }
+
+    [Fact]
     public async Task ExplicitOtherCanBeEditedAndDeletedAlongsideAProtectedHistoricalOther()
     {
         using var client = factory.CreateClientWithRole(Roles.PT);

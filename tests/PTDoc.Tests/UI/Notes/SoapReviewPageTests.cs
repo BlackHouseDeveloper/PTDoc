@@ -50,6 +50,7 @@ public sealed class SoapReviewPageTests : TestContext
             new() { MetricType = MetricType.JointMobility, MovementId = "knee:joint", BodyPart = "Knee", Name = "Patella", Side = "Right", Value = "right grade" },
             new() { MetricType = MetricType.JointMobility, MovementId = "neck:joint", BodyPart = "Cervical", Name = "Accessory", Value = "spine grade" },
             new() { MetricType = MetricType.MMT, MovementId = "knee:flexion", BodyPart = "Knee", Side = "Left", Name = "Flexion", Value = "strength" },
+            new() { MetricType = MetricType.MMT, MovementId = "knee:flexion", IsLegacyMmt = true, BodyPart = "Knee", Side = "Left", Value = "combined scale" },
             new() { MetricType = MetricType.MMT, Name = "Recorded", Value = "original scale" }
         };
         var review = RenderComponent<SoapReviewPage>(p => p.Add(c => c.Note, new SoapNoteVm { Objective = new() { Metrics = rows } }));
@@ -59,8 +60,12 @@ public sealed class SoapReviewPageTests : TestContext
         Assert.Contains("Knee Patella (Right): right grade", joint.TextContent);
         Assert.Contains("Cervical Accessory (Unsided): spine grade", joint.TextContent);
         Assert.DoesNotContain("strength", joint.TextContent);
-        Assert.Contains("Historical observations (unclassified)", review.Markup);
-        Assert.Contains("original scale", review.Markup);
+        var history = Assert.Single(review.FindAll(".soap-review-page__field-panel"),
+            panel => panel.QuerySelector(".soap-review-page__field-label")?.TextContent == "Historical observations (unclassified)");
+        Assert.Contains("original scale", history.TextContent);
+        Assert.Contains("combined scale", history.TextContent);
+        Assert.DoesNotContain("combined scale", Assert.Single(review.FindAll(".soap-review-page__field-panel"),
+            panel => panel.QuerySelector(".soap-review-page__field-label")?.TextContent == "Manual Muscle Test").TextContent);
     }
 
     [Fact]
