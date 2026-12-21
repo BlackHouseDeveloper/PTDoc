@@ -50,7 +50,22 @@ The JSON flag `isLegacyMmt` is omitted when false. It preserves classification w
 
 ### Follow-up review at `c56e92d8`
 
-The [metadata-only update finding](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4998336595) is valid. The latest review lists the three findings above as resolved. When an unversioned note contained an Other observation in JSON and another historical observation only in typed storage, a metadata update could incorrectly fail the history check. PUT and sync keep typed rows in place when content is unchanged. They now skip the typed snapshot for an exact JSON match and still validate the note. Workspace saves that replace typed rows retain their full history check.
+The [metadata-only update finding](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r4998336595) was valid. When an unversioned note contained an Other observation in JSON and another historical observation only in typed storage, a metadata update could incorrectly fail the history check. PUT and sync keep typed rows in place when content is unchanged. They now skip the typed snapshot for an exact JSON match and still validate the note. Workspace saves that replace typed rows retain their full history check.
+
+### Review at `adec9a5a`
+
+The [latest review](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#pullrequestreview-6440320698) brings the total to 14 distinct findings across 14 threads, including eight outdated diff locations. The five substantive review summaries duplicate inline findings. The other 13 review submissions are replies. GitHub returned no conversation comments, minimized comments, suppressed findings or “Previously missed” entries. The generated CSS exclusion contains no finding.
+
+The 13 earlier findings above are outdated on this head. The following regressions support keeping those fixes in place.
+
+| Fix | Evidence on the current branch |
+| --- | --- |
+| `9057affe` | `OnlyExactSavedCopiesOfUnclassifiedMmtCanRoundTrip` checks historical identity and multiplicity. `GradedDailyReadAndSavePreserveBothEnumsGradesAndProvenanceInJsonAndTypedRows` exercises both Daily mappings. `GradedPdfRetainsStatusSourceAndLegacyClassificationAndHonorsAnEmptyVersionedList`, `SigningReviewShowsJointAssessmentSideAndGradeSeparatelyFromHistoricalAndStrengthRows` and `QueuedJointEditIgnoresRemovedAssessment` cover export status, signing review and removal. |
+| `f9e82db3` | `ExplicitOtherCanBeEditedAndDeletedAlongsideAProtectedHistoricalOther` checks the direct API. `ExplicitDailyOtherRemainsEditableAndRemovableAfterReload` covers Daily-only saves. `DirectGradedCreationPersistsItsIdentityAndRejectsADuplicate` exercises both grade kinds. `GradedObservationEditorTests` checks side-specific legends and rechecks matching ROM on delayed strength removal. |
+| `c56e92d8` | `IdentifiedV1MmtStaysUnclassifiedThroughEditsAndPromotionAndCannotBeForged`, `UnversionedWorkspaceReconcilesSharedAndTypedOnlyGradesBeforeReplacingRows` and `AuthoredOtherEditsAndRemovalLeaveBothKindsOfHistoryReadOnly` verify the legacy marker, workspace reconciliation and editor permissions. |
+| `adec9a5a` | `MetadataOnlyPutPreservesMixedLegacyGradesAndStillRejectsIncompletePromotion` and `ReceiveClientPushAsync_MetadataOnlyUpdatePreservesMixedLegacyGrades` cover omitted and identical content. |
+
+**Valid — [Daily edit or removal after a workspace save](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r5001270633).** The workspace mirrors unversioned measurements in typed storage. A subsequent Daily save previously changed only JSON, so the next read could restore an obsolete typed value as history. The earlier Daily-only test never created this workspace mirror. The shared write path now reconciles Other measurements in the note transaction when an existing authored set changes. An empty replacement still checks saved history. Exact matches retain their IDs, and the update leaves ROM and other metric kinds alone. No schema change is required.
 
 ## Development specification
 
@@ -116,9 +131,13 @@ SQLite, SQL Server and PostgreSQL showed no model drift and applied their migrat
 
 All three providers applied migrations with no model drift. SQLite and SQL Server each passed two applicable smoke tests. The three PostgreSQL-only cases skipped on those providers passed as part of the five PostgreSQL tests. The Debug API and Web builds passed. Synthetic Chromium checks passed at 390, 768 and 1440 px in 23.5 seconds. Native device and manual screen-reader checks remain separate.
 
-**December 21 metadata-only update verification.** All four PUT and sync cases passed for omitted and identical content. Metadata changes persisted, the original typed observations kept their IDs and values, and the API rejected incomplete schema promotion. The Release build passed with 672 focused tests and 3,123 Core CI tests passing, with no skips. RBAC passed 82 tests, Tenancy 89, OfflineSync 135 and Compliance 132. All nine format checks passed.
+**December 21 baseline at `adec9a5a`.** All four PUT and sync cases passed for omitted and identical content. Metadata changes persisted, the original typed observations kept their IDs and values, and the API rejected incomplete schema promotion. The Release build passed with 672 focused tests and 3,123 Core CI tests passing, with no skips. RBAC passed 82 tests, Tenancy 89, OfflineSync 135 and Compliance 132. All nine format checks passed.
 
 SQLite, SQL Server and PostgreSQL applied migrations with no model drift. SQLite and SQL Server each passed both applicable smoke tests. PostgreSQL passed all five, including the three provider-specific cases skipped elsewhere. The Debug API and Web builds passed. Chromium passed all three synthetic cases at 390, 768 and 1440 px in 24.3 seconds.
+
+**December 21 workspace-to-Daily verification.** Both cases of `DailyEditAndDeleteAfterUnversionedWorkspaceSaveKeepOtherRowsInSync` passed. Edits and deletions survived reload, protected history could not be dropped and unrelated ROM stayed intact. `ReceiveClientPushAsync_UnversionedOtherRemovalKeepsOneMatchingHistoricalCopy` confirmed that deleting an authored observation by offline sync preserves one identical historical copy.
+
+The Release build and the Debug API and Web builds passed. All 675 focused tests and 3,125 Core CI tests passed. RBAC passed 82 tests, Tenancy 89, OfflineSync 136 and Compliance 132. All nine format checks passed. Each provider applied migrations without model drift. SQLite and SQL Server each passed both applicable tests. PostgreSQL passed all five, including the three provider-specific cases skipped elsewhere. Chromium passed at 390, 768 and 1440 px in 25.0 seconds.
 
 ### Release build, regressions and formatting
 

@@ -57,6 +57,27 @@ public static class ObjectiveMetricPersistence
         NoteWorkspaceV2Payload? payload;
         try { payload = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(note.ContentJson, JsonOptions); }
         catch (JsonException) { return; }
+        if (payload?.Objective is { MeasurementSchemaVersion: null } objective)
+        {
+            // A workspace save can mirror authored Other rows before the note has a
+            // measurement version. Only that validated subset is authoritative here.
+            var original = db.Entry(note).Property(n => n.ContentJson).OriginalValue;
+            if (original != note.ContentJson && ObjectiveMetricDimensions.AuthoredOtherChanged(original, objective))
+            {
+                var pending = objective.Metrics.Where(m => m.MetricType == MetricType.Other).ToList();
+                var stored = await db.ObjectiveMetrics.Where(m => m.NoteId == note.Id && m.MetricType == MetricType.Other).ToListAsync(ct);
+                // Consume each exact copy once so unchanged rows keep their IDs, including duplicates.
+                foreach (var metric in stored)
+                {
+                    var copy = ObjectiveMetricInputV2.FromMetric(metric);
+                    var index = pending.FindIndex(row => ObjectiveMetricDimensions.SameStoredMeasurement(row, copy));
+                    if (index < 0) db.ObjectiveMetrics.Remove(metric);
+                    else pending.RemoveAt(index);
+                }
+                AddRows(db, note, pending);
+            }
+            return;
+        }
         if (payload?.Objective?.MeasurementSchemaVersion is not (1 or 2)) return;
         if (await FillComparisonsAsync(db, note, payload.Objective.Metrics, ct))
             note.ContentJson = JsonSerializer.Serialize(payload, JsonOptions);
@@ -147,6 +168,11 @@ public static class ObjectiveMetricPersistence
         var existing = await db.ObjectiveMetrics.Where(m => m.NoteId == note.Id).ToListAsync(ct);
         db.ObjectiveMetrics.RemoveRange(existing);
         note.ObjectiveMetrics.Clear();
+        AddRows(db, note, rows);
+    }
+
+    private static void AddRows(ApplicationDbContext db, ClinicalNote note, IEnumerable<ObjectiveMetricInputV2> rows)
+    {
         foreach (var m in rows.Where(m => m.IsWithinNormalLimits || !string.IsNullOrWhiteSpace(m.Value) || m.MotionMode.HasValue || m.MovementId is not null || GradedObservations.IsUnclassified(m)))
             db.ObjectiveMetrics.Add(new ObjectiveMetric
             {

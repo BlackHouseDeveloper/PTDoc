@@ -106,6 +106,83 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
         Assert.Equal(old.Value, Assert.Single(saved.ObjectiveMetrics, row => row.Id == metric.Id).Value);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DailyEditAndDeleteAfterUnversionedWorkspaceSaveKeepOtherRowsInSync(bool withHistory)
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new()
+            {
+                Metrics = [new() { MetricType = MetricType.Other, IsAuthoredOther = true, Name = "Timed task", Value = "12" }]
+            }
+        };
+        var (patient, note, _) = await SeedMeasuredNoteAsync(payload);
+        using var workspaceSave = await client.PostAsJsonAsync("/api/v2/notes/workspace/", new NoteWorkspaceV2SaveRequest
+        {
+            PatientId = patient.Id,
+            NoteId = note.Id,
+            NoteType = note.NoteType,
+            DateOfService = note.DateOfService,
+            Payload = payload
+        });
+        workspaceSave.EnsureSuccessStatusCode();
+        var mirrored = Assert.Single((await ReadStoredNoteAsync(note.Id)).ObjectiveMetrics);
+        Assert.Equal(("Timed task", "12"), (mirrored.Name, mirrored.Value));
+
+        var rom = new ObjectiveMetric { NoteId = note.Id, MetricType = MetricType.ROM, Value = "110" };
+        var archived = new ObjectiveMetric { NoteId = note.Id, MetricType = MetricType.Other, Value = "archived" };
+        if (withHistory)
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.AddRange(rom, archived);
+            await db.SaveChangesAsync();
+        }
+
+        async Task<DailyNoteContentDto> ReadDaily() =>
+            (await client.GetFromJsonAsync<DailyNoteResponse>($"/api/v1/daily-notes/{note.Id}"))!.Content;
+        Task<HttpResponseMessage> SaveDaily(DailyNoteContentDto content) =>
+            client.PostAsJsonAsync("/api/v1/daily-notes/", new { patientId = patient.Id, note.DateOfService, content });
+
+        var draft = await ReadDaily();
+        Assert.Null(draft.MeasurementSchemaVersion);
+        if (withHistory)
+        {
+            draft.ObjectiveMeasures.Clear();
+            using var droppedHistory = await SaveDaily(draft);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, droppedHistory.StatusCode);
+            draft = await ReadDaily();
+        }
+        Assert.Single(draft.ObjectiveMeasures, row => row.Value == "12").Value = "15";
+        using var edited = await SaveDaily(draft);
+        edited.EnsureSuccessStatusCode();
+        var reloaded = await ReadDaily();
+        Assert.DoesNotContain(reloaded.ObjectiveMeasures, row => row.Value == "12");
+        var revised = Assert.Single(reloaded.ObjectiveMeasures, row => row.Value == "15");
+        var stored = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal("15", Assert.Single(stored.ObjectiveMetrics, row => row.Name == "Timed task").Value);
+        reloaded.ObjectiveMeasures.Remove(revised);
+        using var deleted = await SaveDaily(reloaded);
+        deleted.EnsureSuccessStatusCode();
+
+        var after = await ReadStoredNoteAsync(note.Id);
+        var expected = withHistory ? new[] { "archived" } : Array.Empty<string>();
+        Assert.Equal(expected, (await ReadDaily()).ObjectiveMeasures.Select(row => row.Value));
+        Assert.Equal(expected, after.ObjectiveMetrics.Where(m => m.MetricType == MetricType.Other).Select(m => m.Value));
+        var saved = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(after.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(expected, saved.Objective.Metrics.Select(m => m.Value));
+        Assert.All(saved.Objective.Metrics, m => Assert.False(m.IsAuthoredOther));
+        if (withHistory)
+        {
+            Assert.Equal("archived", Assert.Single(after.ObjectiveMetrics, m => m.Id == archived.Id).Value);
+            Assert.Equal("110", Assert.Single(after.ObjectiveMetrics, m => m.Id == rom.Id).Value);
+        }
+    }
+
     [Fact]
     public async Task ExplicitOtherCanBeEditedAndDeletedAlongsideAProtectedHistoricalOther()
     {
@@ -601,7 +678,7 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
             PatientId = patient.Id,
             ClinicId = patient.ClinicId,
             DateOfService = DateTime.UtcNow.Date,
-            NoteType = NoteType.Evaluation,
+            NoteType = payload.NoteType,
             ContentJson = JsonSerializer.Serialize(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web))
         };
         foreach (var row in payload.Objective.Metrics)

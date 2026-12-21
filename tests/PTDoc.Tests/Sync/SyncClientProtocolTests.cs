@@ -2761,6 +2761,49 @@ public class SyncClientProtocolTests
     }
 
     [Fact]
+    public async Task ReceiveClientPushAsync_UnversionedOtherRemovalKeepsOneMatchingHistoricalCopy()
+    {
+        using var context = CreateInMemoryContext();
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new()
+            {
+                Metrics =
+                [
+                    new() { MetricType = MetricType.Other, Value = "shared" },
+                    new() { MetricType = MetricType.Other, Value = "shared", IsAuthoredOther = true }
+                ]
+            }
+        };
+        await SeedClinicalNoteAsync(context, JsonSerializer.Serialize(payload));
+        var note = await context.ClinicalNotes.SingleAsync();
+        foreach (var row in payload.Objective.Metrics)
+            context.ObjectiveMetrics.Add(new() { NoteId = note.Id, MetricType = row.MetricType, BodyPart = row.BodyPart, Value = row.Value });
+        await context.SaveChangesAsync();
+
+        payload.Objective.Metrics.RemoveAll(row => row.IsAuthoredOther);
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        var result = await engine.ReceiveClientPushAsync(new ClientSyncPushRequest
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote",
+                ServerId = note.Id,
+                OperationId = Guid.NewGuid(),
+                Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1),
+                DataJson = JsonSerializer.Serialize(new { contentJson = JsonSerializer.Serialize(payload) })
+            }]
+        });
+        Assert.Equal(1, result.AcceptedCount);
+        var saved = await context.ClinicalNotes.AsNoTracking().SingleAsync();
+        var stored = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.False(Assert.Single(stored.Objective.Metrics).IsAuthoredOther);
+        Assert.Equal("shared", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Value);
+    }
+
+    [Fact]
     public async Task ReceiveClientPushAsync_MixedLegacyUpgradeRequiresTheTypedOnlyObservation()
     {
         using var context = CreateInMemoryContext();

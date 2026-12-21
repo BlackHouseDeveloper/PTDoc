@@ -153,7 +153,7 @@ public static class ObjectiveMetricDimensions
         {
             if (recorded.Count > 0 && !GradedObservations.IsGraded(stored.MetricType) && stored.MetricType != MetricType.Other)
                 continue;
-            var index = unmatched.FindIndex(row => SameStoredMeasurement(row, stored));
+            var index = unmatched.FindIndex(row => SameStoredMeasurement(row, stored, allowMissingMetadata: true));
             if (index >= 0)
             {
                 unmatched.RemoveAt(index);
@@ -170,12 +170,12 @@ public static class ObjectiveMetricDimensions
         string.IsNullOrEmpty(stored.Name) && stored.MovementId is null && stored.MotionMode is null &&
         stored.PreviousValue is null && stored.NormValue is null && stored.ReferenceDocumentPath is null && stored.ReferenceVersion is null;
 
-    private static bool SameStoredMeasurement(ObjectiveMetricInputV2 row, ObjectiveMetricInputV2 stored)
+    public static bool SameStoredMeasurement(ObjectiveMetricInputV2 row, ObjectiveMetricInputV2 stored, bool allowMissingMetadata = false)
     {
         if ((row.MetricType, row.BodyPart, row.Value, row.Side, row.Unit, row.IsWithinNormalLimits, row.MovementId, row.MotionMode) !=
             (stored.MetricType, stored.BodyPart, stored.Value, stored.Side, stored.Unit, stored.IsWithinNormalLimits, stored.MovementId, stored.MotionMode))
             return false;
-        if (HasOnlyLegacyFields(stored)) return true;
+        if (allowMissingMetadata && HasOnlyLegacyFields(stored)) return true;
         return (row.Name, row.PreviousValue, row.NormValue, row.ReferenceDocumentPath, row.ReferenceVersion) ==
             (stored.Name, stored.PreviousValue, stored.NormValue, stored.ReferenceDocumentPath, stored.ReferenceVersion);
     }
@@ -188,7 +188,22 @@ public static class ObjectiveMetricDimensions
         var old = ReadObjective(existingJson, out var invalid);
         if (invalid || old?.MeasurementSchemaVersion is not null) return false;
         var current = ReadObjective(incomingJson, out _);
-        return current?.MeasurementSchemaVersion is 1 or 2 || current?.Metrics?.Any(GradedObservations.IsUnclassified) == true;
+        // Removing the last authored Other can leave an empty incoming list.
+        return current?.MeasurementSchemaVersion is 1 or 2 || current?.Metrics?.Any(GradedObservations.IsUnclassified) == true ||
+            old?.Metrics?.Any(m => m is { MetricType: MetricType.Other, IsAuthoredOther: true }) == true;
+    }
+
+    public static bool AuthoredOtherChanged(string existingJson, WorkspaceObjectiveV2 current)
+    {
+        if (!current.ReceivedMetricsList) return false;
+        var old = ReadObjective(existingJson, out var invalid);
+        if (invalid || old?.MeasurementSchemaVersion is not null || old?.Metrics is null) return false;
+        var previous = AuthoredRows(old).ToList();
+        return previous.Count > 0 && !previous.SequenceEqual(AuthoredRows(current));
+
+        static IEnumerable<string> AuthoredRows(WorkspaceObjectiveV2 objective) => objective.Metrics
+            .Where(m => m is { MetricType: MetricType.Other, IsAuthoredOther: true })
+            .Select(m => JsonSerializer.Serialize(m, JsonOptions));
     }
 
     public static IEnumerable<ObjectiveMetricInputV2> RecordedStrengthGrades(string contentJson)
