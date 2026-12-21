@@ -3024,6 +3024,58 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task PreviousStrengthCountsOneConfirmedGradeAlongsideAnIdenticalLegacyCopy()
+    {
+        var patient = new Patient { FirstName = "Synthetic", LastName = "History", ClinicId = Guid.NewGuid() };
+        var grade = GradedObservations.Grades(MetricType.MMT)[3];
+        static ObjectiveMetricInputV2 Strength() => GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        ClinicalNote Note(DateTime date, params ObjectiveMetricInputV2[] rows) => new()
+        {
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            DateOfService = date,
+            ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+            {
+                Objective = new() { MeasurementSchemaVersion = 2, Metrics = rows.ToList() }
+            })
+        };
+        static ObjectiveMetric TypedCopy(ObjectiveMetricInputV2 row) => new()
+        {
+            MetricType = row.MetricType,
+            BodyPart = row.BodyPart,
+            MovementId = row.MovementId,
+            Name = row.Name,
+            Side = row.Side,
+            Unit = row.Unit,
+            Value = row.Value
+        };
+
+        var legacy = Strength();
+        legacy.IsLegacyMmt = true;
+        legacy.Value = grade;
+        var confirmed = Strength();
+        confirmed.Value = grade;
+        var prior = Note(DateTime.UnixEpoch, legacy, confirmed);
+        prior.ObjectiveMetrics.Add(TypedCopy(legacy));
+        prior.ObjectiveMetrics.Add(TypedCopy(confirmed));
+        var draft = Note(prior.DateOfService.AddDays(1), Strength());
+        _context.AddRange(patient, prior, draft);
+        await _context.SaveChangesAsync();
+
+        var loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Equal(grade, Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+        Assert.Equal(2, await _context.ObjectiveMetrics.CountAsync(m => m.NoteId == prior.Id));
+
+        // Separate notes on the same day still provide two independent candidates.
+        var second = Note(prior.DateOfService, confirmed);
+        second.ObjectiveMetrics.Add(TypedCopy(confirmed));
+        _context.Add(second);
+        await _context.SaveChangesAsync();
+        loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Null(Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+    }
+
+    [Fact]
     public async Task SeparateGrades_SqliteRoundTripKeepsKindsAndSidesAndRejectsCrossGrade()
     {
         using var connection = new SqliteConnection("Data Source=:memory:");

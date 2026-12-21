@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed - Plan 22 strength and joint mobility
 
+- A confirmed MMT grade now supplies the next note’s previous grade even when the same note contains an identical legacy observation. Two qualifying notes on the same date still leave the comparison blank.
 - Editing or removing an authored Other measurement in Daily after a workspace save no longer restores the old value on reload. Unversioned notes reconcile those measurements in the same transaction as the note, including offline updates, while retaining protected history.
 - Metadata-only note updates and offline sync now preserve historical measurements stored only in typed rows when the client omits note content or sends it unchanged. Schema upgrades still reject missing historical observations. All four [PUT and sync regression cases](client-review/plan-22.md#verification-handoff) passed.
 - MMT observations saved under measurement schema v1 stay unclassified even when they have movement IDs. The workspace preserves the original values through schema upgrades and excludes them from prior strength grades.

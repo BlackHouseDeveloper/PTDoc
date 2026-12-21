@@ -122,7 +122,9 @@ public static class ObjectiveMetricPersistence
                 .Select(n => new { n.Id, n.ContentJson }).ToListAsync(ct);
             var confirmed = notes.SelectMany(n => ObjectiveMetricDimensions.RecordedStrengthGrades(n.ContentJson)
                 .Select(row => (n.Id, Key: ObjectiveMetricDimensions.Key(row), row.Value))).ToHashSet();
-            history.RemoveAll(m => m.MetricType == MetricType.MMT && !confirmed.Contains((m.NoteId,
+            // One confirmed grade can account for only one typed copy, even when
+            // a legacy row in the same note has identical dimensions and value.
+            history.RemoveAll(m => m.MetricType == MetricType.MMT && !confirmed.Remove((m.NoteId,
                 ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType, m.MovementId, m.Name, m.Side, m.MotionMode, m.Unit), m.Value)));
         }
         var byCell = history.Where(m => !GradedObservations.IsGraded(m.MetricType) || !string.IsNullOrWhiteSpace(m.MovementId)).ToLookup(m => ObjectiveMetricDimensions.Key(m.BodyPart, m.MetricType,

@@ -67,6 +67,12 @@ The 13 earlier findings above are outdated on this head. The following regressio
 
 **Valid — [Daily edit or removal after a workspace save](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r5001270633).** The workspace mirrors unversioned measurements in typed storage. A subsequent Daily save previously changed only JSON, so the next read could restore an obsolete typed value as history. The earlier Daily-only test never created this workspace mirror. The shared write path now reconciles Other measurements in the note transaction when an existing authored set changes. An empty replacement still checks saved history. Exact matches retain their IDs, and the update leaves ROM and other metric kinds alone. No schema change is required.
 
+### Follow-up at `c576edee`
+
+The [review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#pullrequestreview-6442802096) confirmed the Daily fix and raised a separate comparison issue without opening a thread. A schema-v2 note can preserve an unclassified MMT observation alongside a confirmed grade with identical dimensions and value. Both typed copies passed the same confirmation check, so the next draft displayed a blank previous grade. The lookup now counts each confirmed grade once per note. It leaves the source rows unchanged and still requires a single candidate on the latest date.
+
+`PreviousStrengthCountsOneConfirmedGradeAlongsideAnIdenticalLegacyCopy` passed in both the focused and Core CI suites. The test confirms that the draft shows the previous grade, both source rows remain intact and the comparison stays blank when two distinct notes qualify on the same date.
+
 ## Development specification
 
 ### User Problem
@@ -138,6 +144,8 @@ SQLite, SQL Server and PostgreSQL applied migrations with no model drift. SQLite
 **December 21 workspace-to-Daily verification.** Both cases of `DailyEditAndDeleteAfterUnversionedWorkspaceSaveKeepOtherRowsInSync` passed. Edits and deletions survived reload, protected history could not be dropped and unrelated ROM stayed intact. `ReceiveClientPushAsync_UnversionedOtherRemovalKeepsOneMatchingHistoricalCopy` confirmed that deleting an authored observation by offline sync preserves one identical historical copy.
 
 The Release build and the Debug API and Web builds passed. All 675 focused tests and 3,125 Core CI tests passed. RBAC passed 82 tests, Tenancy 89, OfflineSync 136 and Compliance 132. All nine format checks passed. Each provider applied migrations without model drift. SQLite and SQL Server each passed both applicable tests. PostgreSQL passed all five, including the three provider-specific cases skipped elsewhere. Chromium passed at 390, 768 and 1440 px in 25.0 seconds.
+
+**December 21 prior-grade follow-up.** The Release test build and Debug API and Web builds passed. All 676 focused tests, 3,126 Core CI tests, 82 RBAC tests, 89 Tenancy tests, 136 OfflineSync tests and 132 Compliance tests passed. All nine format checks passed. SQLite, SQL Server and PostgreSQL applied migrations with no model drift. SQLite and SQL Server each passed both applicable tests. All five PostgreSQL tests passed, including the three skipped on other providers. Chromium passed at 390, 768 and 1440 px in 25.2 seconds.
 
 ### Release build, regressions and formatting
 
