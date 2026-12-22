@@ -144,8 +144,8 @@ public sealed class NoteWorkspacePayloadMapper
                 Metrics = payload.Objective.Metrics
                     .Select(metric => new ObjectiveMetricRowEntry
                     {
-                        Name = metric.MetricType == MetricType.ROM ? metric.Name : ResolveMetricName(metric),
-                        BodyPart = metric.MetricType != MetricType.ROM && metric.BodyPart == BodyPart.Other
+                        Name = KeepsRecordedLabel(metric.MetricType) ? metric.Name : ResolveMetricName(metric),
+                        BodyPart = metric.MetricType != MetricType.ROM && !GradedObservations.IsStructured(metric) && metric.BodyPart == BodyPart.Other
                             ? null
                             : metric.BodyPart.ToString(),
                         MovementId = metric.MovementId,
@@ -155,6 +155,8 @@ public sealed class NoteWorkspacePayloadMapper
                         ReferenceDocumentPath = metric.ReferenceDocumentPath,
                         ReferenceVersion = metric.ReferenceVersion,
 
+                        IsAuthoredOther = metric.IsAuthoredOther,
+                        IsLegacyMmt = metric.IsLegacyMmt,
                         MetricType = metric.MetricType,
                         Value = metric.Value,
                         PreviousValue = metric.PreviousValue,
@@ -469,6 +471,9 @@ public sealed class NoteWorkspacePayloadMapper
         preservedPayload.Objective.PrimaryBodyPart = primaryBodyPart;
         if (payload.Objective.Metrics.Any(row => row.MotionMode.HasValue || row.MovementId is not null))
             preservedPayload.Objective.MeasurementSchemaVersion ??= 1;
+        if (payload.Objective.Metrics.Any(row => GradedObservations.IsGraded(row.MetricType) && !row.IsHistorical && !string.IsNullOrWhiteSpace(row.MovementId))
+            && preservedPayload.Objective.MeasurementSchemaVersion is null or 1)
+            preservedPayload.Objective.MeasurementSchemaVersion = 2;
         preservedPayload.Objective.Metrics = MapObjectiveMetrics(
             payload.Objective.Metrics,
             primaryBodyPart);
@@ -858,11 +863,14 @@ public sealed class NoteWorkspacePayloadMapper
         // resurrect deleted rows or copy another side's value after a removal/reorder.
         return visibleRows.Select(row => new ObjectiveMetricInputV2
         {
-            Name = row.MetricType == MetricType.ROM ? row.Name ?? string.Empty
+            Name = KeepsRecordedLabel(row.MetricType) ? row.Name ?? string.Empty
                 : string.IsNullOrWhiteSpace(row.Name) ? ResolveMetricFallbackName(row.MetricType) : row.Name.Trim(),
-            BodyPart = string.IsNullOrWhiteSpace(row.BodyPart) ? defaultBodyPart : ParseBodyPart(row.BodyPart),
+            BodyPart = !string.IsNullOrWhiteSpace(row.BodyPart) ? ParseBodyPart(row.BodyPart)
+                : row.MetricType is MetricType.MMT or MetricType.Other ? BodyPart.Other : defaultBodyPart,
+            IsAuthoredOther = row.IsAuthoredOther,
+            IsLegacyMmt = row.IsLegacyMmt,
             MetricType = row.MetricType,
-            Value = row.Value.Trim(),
+            Value = row.MetricType is MetricType.MMT or MetricType.JointMobility or MetricType.Other ? row.Value : row.Value.Trim(),
             PreviousValue = row.PreviousValue,
             NormValue = row.NormValue,
             IsWithinNormalLimits = row.IsWithinNormalLimits,
@@ -874,6 +882,9 @@ public sealed class NoteWorkspacePayloadMapper
             ReferenceVersion = row.ReferenceVersion
         }).ToList();
     }
+
+    private static bool KeepsRecordedLabel(MetricType kind) =>
+        kind is MetricType.ROM or MetricType.MMT or MetricType.JointMobility or MetricType.Other;
 
     private static string ResolveMetricFallbackName(MetricType metricType)
     {

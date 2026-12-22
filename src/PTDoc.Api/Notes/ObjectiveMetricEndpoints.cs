@@ -104,6 +104,7 @@ public static class ObjectiveMetricEndpoints
             NoteId = noteId,
             BodyPart = request.BodyPart,
             MetricType = request.MetricType,
+            MovementId = request.MovementId?.Trim(),
             Value = request.Value.Trim(),
             Side = request.Side?.Trim(),
             Unit = request.Unit?.Trim(),
@@ -111,7 +112,14 @@ public static class ObjectiveMetricEndpoints
             LastModifiedUtc = DateTime.UtcNow
         };
 
-        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)]);
+        if (GradedObservations.IsGraded(metric.MetricType) && metric.MovementId is { Length: > 0 } identity)
+        {
+            var grade = GradedObservations.New(metric.BodyPart, metric.MetricType, identity, null, metric.Side);
+            metric.ReferenceDocumentPath = grade.ReferenceDocumentPath;
+            metric.ReferenceVersion = grade.ReferenceVersion;
+        }
+
+        var errors = ObjectiveMetricDimensions.Validate([DirectWriteInput(metric)]);
         if (errors.Count > 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
 
@@ -164,6 +172,7 @@ public static class ObjectiveMetricEndpoints
         if (metric is null)
             return Results.NotFound(new { error = $"Metric {metricId} not found on note {noteId}." });
 
+        var savedRow = ObjectiveMetricInputV2.FromMetric(metric);
         var original = ObjectiveMetricResponse.FromMetric(metric);
         if (request.BodyPart is not null)
             metric.BodyPart = request.BodyPart.Value;
@@ -192,7 +201,9 @@ public static class ObjectiveMetricEndpoints
 
         var jsonError = await UpdateMeasurementJsonAsync(db, note, original, metric, cancellationToken);
         if (jsonError is not null) return jsonError;
-        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)]);
+        // Other authorship is recorded in the matching JSON row and checked there.
+        var errors = ObjectiveMetricDimensions.Validate([DirectWriteInput(metric)],
+            savedRow.MetricType == MetricType.Other ? null : [savedRow]);
         if (errors.Count > 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
 
@@ -240,6 +251,9 @@ public static class ObjectiveMetricEndpoints
         if (metric is null)
             return Results.NotFound(new { error = $"Metric {metricId} not found on note {noteId}." });
 
+        if (metric.MetricType == MetricType.MMT && string.IsNullOrWhiteSpace(metric.MovementId))
+            return Results.Conflict(new { error = "Preserve the original unclassified observation." });
+
         var jsonError = await UpdateMeasurementJsonAsync(db, note, ObjectiveMetricResponse.FromMetric(metric), null, cancellationToken);
         if (jsonError is not null) return jsonError;
         db.ObjectiveMetrics.Remove(metric);
@@ -262,13 +276,27 @@ public static class ObjectiveMetricEndpoints
     private static async Task<IResult?> UpdateMeasurementJsonAsync(ApplicationDbContext db, ClinicalNote note,
         ObjectiveMetricResponse? original, ObjectiveMetric? updated, CancellationToken cancellationToken)
     {
+        var createWithMetadata = original is null && updated is not null &&
+            (updated.MetricType == MetricType.Other || updated.MovementId is not null);
+        var requiresJson = createWithMetadata || original?.MetricType is MetricType.Other or MetricType.MMT || updated?.MetricType == MetricType.Other;
         JsonObject? root;
         try { root = JsonNode.Parse(note.ContentJson, new JsonNodeOptions { PropertyNameCaseInsensitive = true }) as JsonObject; }
-        catch (JsonException) { return null; } // Legacy relational-only note.
-        if (root?["objective"] is not JsonObject objective) return null;
+        catch (JsonException) { return requiresJson ? MeasurementConflict() : null; }
+        if (root is null) return requiresJson ? MeasurementConflict() : null;
+        if (createWithMetadata && root.Count == 0)
+        {
+            root["schemaVersion"] = WorkspaceSchemaVersions.EvalReevalProgressV2;
+            root["noteType"] = (int)note.NoteType;
+        }
+        if (createWithMetadata && (root["schemaVersion"] is not JsonValue schema ||
+            !schema.TryGetValue<int>(out var version) || version != WorkspaceSchemaVersions.EvalReevalProgressV2))
+            return MeasurementConflict();
+        if (createWithMetadata && !root.ContainsKey("objective")) root["objective"] = new JsonObject();
+        if (root["objective"] is not JsonObject objective) return requiresJson ? MeasurementConflict() : null;
         var unversioned = objective["measurementSchemaVersion"] is null;
+        if (createWithMetadata && unversioned && !objective.ContainsKey("metrics")) objective["metrics"] = new JsonArray();
         if (objective["metrics"] is not JsonArray rows)
-            return unversioned && objective["metrics"] is null ? null : MeasurementConflict();
+            return !requiresJson && unversioned && objective["metrics"] is null ? null : MeasurementConflict();
 
         var recorded = new Dictionary<JsonObject, ObjectiveMetricInputV2>();
         try
@@ -286,7 +314,8 @@ public static class ObjectiveMetricEndpoints
         if (unversioned)
         {
             // Read the persisted pre-edit state even when PUT has already changed a tracked entity.
-            var persisted = await db.ObjectiveMetrics.AsNoTracking().Where(m => m.NoteId == note.Id)
+            var metrics = db.ObjectiveMetrics.Where(m => m.NoteId == note.Id);
+            var persisted = await (createWithMetadata ? metrics.AsTracking() : metrics.AsNoTracking())
                 .OrderBy(m => m.Id).ToListAsync(cancellationToken);
             var claimed = new HashSet<JsonObject>();
             var missing = new List<ObjectiveMetric>();
@@ -300,6 +329,10 @@ public static class ObjectiveMetricEndpoints
                     continue;
                 }
                 if (matches.Length != 1 || !claimed.Add(matches[0].Key)) return MeasurementConflict();
+                // Promotion switches later edits to exact matching. Keep the original typed ID
+                // and carry over the metadata that only the pre-migration JSON recorded.
+                if (createWithMetadata && HasOnlyLegacyFields(before))
+                    CopyLegacyMetadata(metric, matches[0].Value);
                 if (metric.Id == original?.Id) row = matches[0].Key;
             }
             foreach (var metric in missing)
@@ -308,7 +341,10 @@ public static class ObjectiveMetricEndpoints
                 // Conflicting copies of the same cell cannot safely become two observations.
                 if (recorded.Any(pair => !claimed.Contains(pair.Key) && SameCell(pair.Value, before, true)))
                     return MeasurementConflict();
-                var entry = JsonSerializer.SerializeToNode(ObjectiveMetricInputV2.FromMetric(metric), JsonOptions)!.AsObject();
+                var input = ObjectiveMetricInputV2.FromMetric(metric);
+                var entry = JsonSerializer.SerializeToNode(input, JsonOptions)!.AsObject();
+                recorded.Add(entry, input);
+                claimed.Add(entry);
                 rows.Add(entry);
                 if (metric.Id == original?.Id) row = entry;
             }
@@ -319,33 +355,55 @@ public static class ObjectiveMetricEndpoints
             if (matches.Length == 1) row = matches[0].Key;
         }
 
+        var hasGradingSchema = objective["measurementSchemaVersion"] is JsonValue marker &&
+            marker.TryGetValue<int>(out var measurementVersion) && measurementVersion == 2;
+        if (original?.MetricType == MetricType.MMT &&
+            (!hasGradingSchema || row is null || recorded[row].IsLegacyMmt))
+            return Results.Conflict(new { error = "Preserve the original unclassified observation." });
+        if (createWithMetadata && !hasGradingSchema)
+        {
+            foreach (var (entry, saved) in recorded)
+                if (saved.MetricType == MetricType.MMT && !string.IsNullOrWhiteSpace(saved.MovementId))
+                    entry["isLegacyMmt"] = true;
+        }
+
+        // Include relational-only historical rows reconciled above in the pre-insert snapshot.
+        var baseline = createWithMetadata ? root.ToJsonString() : null;
         if (original is null)
         {
-            row = new JsonObject();
+            var created = DirectWriteInput(updated!);
+            row = JsonSerializer.SerializeToNode(created, JsonOptions)!.AsObject();
             rows.Add(row);
         }
         else
         {
             if (row is null) return MeasurementConflict();
+            if (original.MetricType == MetricType.Other &&
+                (!recorded.TryGetValue(row, out var other) || !other.IsAuthoredOther) &&
+                (updated is null || (updated.MetricType, updated.BodyPart, updated.Value, updated.Side, updated.Unit, updated.IsWNL) !=
+                    (original.MetricType, original.BodyPart, original.Value, original.Side, original.Unit, original.IsWNL)))
+                return Results.Conflict(new { error = "Preserve the original unclassified observation." });
             if (updated is not null && (original.MotionMode.HasValue || original.MovementId is not null) &&
                 ObjectiveMetricDimensions.Key(updated) != ObjectiveMetricDimensions.Key(original.BodyPart, original.MetricType,
                     original.MovementId, original.Name, original.Side, original.MotionMode, original.Unit))
                 return Results.Conflict(new { error = "Change dimensioned observations in the note workspace." });
 
             if (updated is not null && unversioned && HasOnlyLegacyFields(original) && recorded.TryGetValue(row, out var existing))
-            {
-                updated.Name = existing.Name;
-                updated.PreviousValue = existing.PreviousValue;
-                updated.NormValue = existing.NormValue;
-                updated.ReferenceDocumentPath = existing.ReferenceDocumentPath;
-                updated.ReferenceVersion = existing.ReferenceVersion;
-            }
+                CopyLegacyMetadata(updated, existing);
         }
 
         if (updated is null)
             rows.Remove(row);
         else
         {
+            // The typed row does not store authorship. A collision would make the next
+            // direct edit or deletion impossible to associate with the correct JSON row.
+            if (updated.MetricType == MetricType.Other)
+            {
+                var proposed = ObjectiveMetricResponse.FromMetric(updated);
+                if (recorded.Any(pair => pair.Key != row && Matches(pair.Value, proposed, false)))
+                    return MeasurementConflict();
+            }
             row["bodyPart"] = (int)updated.BodyPart;
             row["metricType"] = (int)updated.MetricType;
             row["value"] = updated.Value;
@@ -353,12 +411,43 @@ public static class ObjectiveMetricEndpoints
             row["unit"] = updated.Unit;
             row["isWithinNormalLimits"] = updated.IsWNL;
         }
+        if (original is not null && updated is not null && original.MetricType != updated.MetricType)
+        {
+            if (updated.MetricType == MetricType.Other) row["isAuthoredOther"] = true;
+            else row.Remove("isAuthoredOther");
+        }
+        if (createWithMetadata)
+        {
+            if (GradedObservations.IsGraded(updated!.MetricType)) objective["measurementSchemaVersion"] = 2;
+            else if (unversioned) objective["measurementSchemaVersion"] = 1;
+            var errors = ObjectiveMetricDimensions.ValidateJsonRevision(baseline, root.ToJsonString());
+            if (errors.Count > 0)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
+        }
         note.ContentJson = root.ToJsonString();
         return null;
     }
 
+    // The direct API explicitly selects Other. For updates, the JSON guard above
+    // rejects any change to an unmarked historical row before field validation.
+    private static ObjectiveMetricInputV2 DirectWriteInput(ObjectiveMetric metric)
+    {
+        var input = ObjectiveMetricInputV2.FromMetric(metric);
+        input.IsAuthoredOther = metric.MetricType == MetricType.Other;
+        return input;
+    }
+
     private static IResult MeasurementConflict() =>
         Results.Conflict(new { error = "This measurement cannot be identified uniquely. Reload the note workspace." });
+
+    private static void CopyLegacyMetadata(ObjectiveMetric metric, ObjectiveMetricInputV2 existing)
+    {
+        if (!string.IsNullOrEmpty(existing.Name)) metric.Name = existing.Name;
+        metric.PreviousValue = existing.PreviousValue;
+        metric.NormValue = existing.NormValue;
+        metric.ReferenceDocumentPath = existing.ReferenceDocumentPath;
+        metric.ReferenceVersion = existing.ReferenceVersion;
+    }
 
     private static bool HasOnlyLegacyFields(ObjectiveMetricResponse metric) =>
         metric.Name is null && metric.MovementId is null && metric.MotionMode is null && metric.PreviousValue is null &&

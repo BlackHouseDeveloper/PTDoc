@@ -825,7 +825,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
   });
 
   for (const width of [390, 768, 1440]) {
-    test(`Plan 21 ROM comparisons, keyboard and signed read-only at ${width}px`, async ({ page }) => {
+    test(`Plan 21 ROM and Plan 22 grading, keyboard and signed read-only at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await loginAs(page, 'pt');
       const patient = await createSyntheticPatient(page, `rom-${width}`);
@@ -881,8 +881,8 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
           side: side === 'Unsided' ? null : side, motionMode: mode === 'Active' ? 1 : 2,
           previousValue: String(70 + i), value: String(90 + i), unit: 'degrees' };
         for (const metrics of [detail.note.objectiveMetrics, payload.objective.metrics] as Metric[][]) {
-          expect(metrics).toHaveLength(6);
-          const match = metrics.find(m => m.bodyPart === expected.bodyPart && (m.side ?? null) === expected.side && m.motionMode === expected.motionMode);
+          expect(metrics.filter(m => m.metricType === 0)).toHaveLength(6);
+          const match = metrics.find(m => m.metricType === 0 && m.bodyPart === expected.bodyPart && (m.side ?? null) === expected.side && m.motionMode === expected.motionMode);
           expect({ ...match, side: match?.side ?? null }).toMatchObject(expected);
           expect(match?.normValue).toBeTruthy();
           expect(match?.referenceDocumentPath).toBeTruthy();
@@ -891,20 +891,113 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 
-      // Wait for a quiet autosave to apply its response while the Objective input has focus.
-      await page.getByTestId('objective-mmt-section').getByRole('button', { name: '+ Add Row' }).click();
-      const measurement = page.getByTestId('objective-mmt-row').getByLabel('Measurement', { exact: true });
+      const mmt = page.getByTestId('objective-mmt-section').getByTestId('graded-observation-row');
+      const jointSection = page.getByTestId('objective-joint-mobility-section');
+      const joints = jointSection.getByTestId('graded-observation-row');
+      const jointFor = (part: string, side: string) => joints.filter({ has: page.locator('legend').filter({ hasText: part }) })
+        .filter({ hasText: `${side} · joint mobility` });
+      await expect(mmt).toHaveCount(3);
+      for (const m of await mmt.all()) {
+        await expect(m.getByLabel('Current grade')).toHaveValue('');
+        await expect(m.getByLabel('Previous grade')).toHaveValue('');
+        await expect(m).not.toContainText('Recorded reference grade');
+      }
+      await region.selectOption('Knee');
+      await jointSection.getByRole('button', { name: 'Add joint assessment' }).click();
+      await region.selectOption('Cervical');
+      await jointSection.getByRole('button', { name: 'Add joint assessment' }).click();
+      await expect(joints).toHaveCount(3);
+      const strengthOptions = await mmt.first().getByLabel('Current grade').locator('option').evaluateAll(options =>
+        options.map(option => (option as HTMLOptionElement).value).filter(Boolean));
+      const jointOptions = await joints.first().getByLabel('Current grade').locator('option').evaluateAll(options =>
+        options.map(option => (option as HTMLOptionElement).value).filter(Boolean));
+      expect(strengthOptions.length).toBeGreaterThan(5);
+      expect(jointOptions.length).toBeGreaterThan(4);
+      expect(jointOptions.filter(grade => strengthOptions.includes(grade))).toEqual([]);
+
+      // Keep focus during an autosave and type again into the same input after the parent reapplies its snapshot.
+      const measurement = jointFor('Knee', 'Left').getByLabel('Joint / assessment');
       const savedMeasurement = async (name: string) => {
         const { note } = await apiJson<Detail>(page, 'GET', notePath);
         return JSON.parse(note.contentJson).objective.metrics.some((m: { name: string }) => m.name === name);
       };
-      await measurement.fill('Synthetic strength check');
-      await expect.poll(() => savedMeasurement('Synthetic strength check')).toBe(true);
+      await measurement.fill('Synthetic joint check');
+      await expect.poll(() => savedMeasurement('Synthetic joint check')).toBe(true);
       await expect(page.getByTestId('footer-state-label')).toContainText(/\bSaved$/i);
       await expect(measurement).toBeFocused();
       await page.keyboard.press('End');
       await page.keyboard.type(' revised');
-      await expect.poll(() => savedMeasurement('Synthetic strength check revised')).toBe(true);
+      await expect.poll(() => savedMeasurement('Synthetic joint check revised')).toBe(true);
+
+      const cellsToKeep = [];
+      for (const [i, [part, side]] of [['Knee', 'Left'], ['Knee', 'Right'], ['Cervical', 'Unsided']].entries()) {
+        const strength = mmt.filter({ has: page.locator('legend').filter({ hasText: part }) }).filter({ hasText: `${side} · MMT` });
+        const joint = jointFor(part, side);
+        const previous = strength.getByLabel('Previous grade');
+        await previous.focus();
+        await page.keyboard.press('Tab');
+        await expect(strength.getByLabel('Current grade')).toBeFocused();
+        await strength.getByLabel('Current grade').selectOption(strengthOptions[i + 2]);
+        await joint.getByLabel('Current grade').selectOption(jointOptions[i + 1]);
+        await previous.selectOption(strengthOptions[i + 1]);
+        await joint.getByLabel('Previous grade').selectOption(jointOptions[i + 2]);
+        for (const [metricType, current, prior] of [[1, strengthOptions[i + 2], strengthOptions[i + 1]],
+          [5, jointOptions[i + 1], jointOptions[i + 2]]] as const) {
+          cellsToKeep.push({ metricType, bodyPart: part === 'Knee' ? 0 : 6, side: side === 'Unsided' ? null : side,
+            value: current, previousValue: prior, unit: 'grade' });
+        }
+      }
+      const kneeRom = rows.filter({ has: page.locator('legend').filter({ hasText: 'Knee' }) });
+      for (let i = 0; i < 4; i++) await kneeRom.first().getByRole('button', { name: 'Remove observation' }).click();
+      await expect(kneeRom).toHaveCount(0);
+      await saveDraftAndWait(page);
+      await gotoInteractive(page, route + '?section=objective');
+      const gradedDetail = await apiJson<Detail>(page, 'GET', notePath);
+      const objective = JSON.parse(gradedDetail.note.contentJson).objective;
+      expect(objective.measurementSchemaVersion).toBe(2);
+      for (const metrics of [objective.metrics, gradedDetail.note.objectiveMetrics] as Metric[][]) {
+        expect(metrics.filter(m => m.metricType === 0 && m.bodyPart === 0)).toHaveLength(0);
+        expect(metrics.filter(m => m.metricType === 1 || m.metricType === 5)).toHaveLength(6);
+        for (const expected of cellsToKeep) {
+          const found = metrics.find(m => m.metricType === expected.metricType && m.bodyPart === expected.bodyPart && (m.side ?? null) === expected.side);
+          expect({ ...found, side: found?.side ?? null }).toMatchObject(expected);
+          expect(found?.referenceDocumentPath).toBeTruthy();
+          expect(found?.referenceVersion).toBeTruthy();
+        }
+      }
+      await expect(mmt).toHaveCount(3);
+      await expect(jointFor('Knee', 'Left').getByLabel('Current grade')).toHaveValue(jointOptions[1]);
+      await expect(jointFor('Knee', 'Right').getByLabel('Current grade')).toHaveValue(jointOptions[2]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      const remove = jointFor('Knee', 'Right').getByRole('button', { name: 'Remove assessment' });
+      await remove.focus();
+      await page.keyboard.press('Enter');
+      await saveDraftAndWait(page);
+      await gotoInteractive(page, route + '?section=objective');
+      await expect(jointFor('Knee', 'Right')).toHaveCount(0);
+      await expect(joints).toHaveCount(2);
+      const removedDetail = await apiJson<Detail>(page, 'GET', notePath);
+      for (const metrics of [JSON.parse(removedDetail.note.contentJson).objective.metrics, removedDetail.note.objectiveMetrics] as Metric[][]) {
+        expect(metrics.filter(m => m.metricType === 5 && m.side === 'Right')).toHaveLength(0);
+        expect(metrics.filter(m => m.metricType === 1)).toHaveLength(3);
+      }
+      const leftStrength = page.getByRole('group', { name: 'Knee — Knee Flexion (Left)', exact: true });
+      const rightStrength = page.getByRole('group', { name: 'Knee — Knee Flexion (Right)', exact: true });
+      await leftStrength.getByRole('button', { name: 'Remove MMT' }).click();
+      await saveDraftAndWait(page);
+      await gotoInteractive(page, route + '?section=objective');
+      await expect(leftStrength).toHaveCount(0);
+      await expect(rightStrength.getByLabel('Current grade')).toHaveValue(strengthOptions[3]);
+      const afterStrengthRemoval = await apiJson<Detail>(page, 'GET', notePath);
+      for (const metrics of [JSON.parse(afterStrengthRemoval.note.contentJson).objective.metrics, afterStrengthRemoval.note.objectiveMetrics] as Metric[][]) {
+        expect(metrics.filter(m => m.metricType === 1 && m.bodyPart === 0 && m.side === 'Left')).toHaveLength(0);
+        expect(metrics.filter(m => m.metricType === 1)).toHaveLength(2);
+      }
+      await gotoInteractive(page, route + '?section=review');
+      const review = page.getByTestId('soap-review-page');
+      await expect(review).toContainText('Synthetic joint check revised (Left)');
+      await expect(review).toContainText(jointOptions[1]);
+      await expect(review).toContainText('Cervical Joint mobility (Unsided)');
 
       // Inspect an already-signed evaluation in the harness's disposable seeded database.
       const signedNotes = await apiJson<{ id: string; patientId: string }[]>(page, 'GET',

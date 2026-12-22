@@ -320,7 +320,8 @@ public sealed class NoteWorkspaceV2Service(
         {
             interventionErrors.Add(ex.Message);
         }
-        interventionErrors.AddRange(ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, proposedJson));
+        interventionErrors.AddRange(ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, proposedJson,
+            note?.ObjectiveMetrics.Select(ObjectiveMetricInputV2.FromMetric), replacesAllMetrics: true));
         if (interventionErrors.Count > 0)
         {
             return new NoteWorkspaceV2SaveResponse
@@ -1391,10 +1392,9 @@ public sealed class NoteWorkspaceV2Service(
 
         // JSON preserves deliberately blank/unfinished rows. Relational fallback has
         // the same dimensions; never duplicate unknown legacy mode into active/passive.
-        if (payload.Objective.MeasurementSchemaVersion is null && payload.Objective.Metrics.Count == 0)
-        {
-            payload.Objective.Metrics = note.ObjectiveMetrics.Select(ObjectiveMetricInputV2.FromMetric).ToList();
-        }
+        if (payload.Objective.MeasurementSchemaVersion is null)
+            payload.Objective.Metrics = ObjectiveMetricDimensions.SavedMeasurements(payload.Objective,
+                note.ObjectiveMetrics.OrderBy(m => m.Id).Select(ObjectiveMetricInputV2.FromMetric));
         // Historical ROM comparisons are evidence from the saved note.
         // Keep the existing draft preview for other measurement types.
         if (!note.IsFinalized)

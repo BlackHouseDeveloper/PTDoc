@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PTDoc.Application.Compliance;
+using PTDoc.Application.DTOs;
 using PTDoc.Core.Models;
 using PTDoc.Application.Outcomes;
 using PTDoc.Application.ReferenceData;
@@ -280,8 +281,17 @@ public sealed class SubjectNarrativeContextV2
     public string? PatientHistorySummary { get; set; }
 }
 
-public sealed class WorkspaceObjectiveV2
+public sealed class WorkspaceObjectiveV2 : IJsonOnDeserialized
 {
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        // A movement ID predates the separate grading scales. Preserve the JSON
+        // row's origin even when it matches a typed copy or a valid grade.
+        if (MeasurementSchemaVersion is not (null or 1) || Metrics is null) return;
+        foreach (var row in Metrics)
+            row?.MarkLegacyMmt();
+    }
+
     private List<ObjectiveMetricInputV2> _metrics = new();
     internal bool ReceivedMetricsList { get; private set; }
     public int? MeasurementSchemaVersion { get; set; }
@@ -307,6 +317,56 @@ public sealed class WorkspaceObjectiveV2
 
 public sealed class ObjectiveMetricInputV2
 {
+    // Only an exact saved copy can claim this designation on write.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsLegacyMmt { get; set; }
+
+    internal void MarkLegacyMmt()
+    {
+        if (MetricType == MetricType.MMT && !string.IsNullOrWhiteSpace(MovementId))
+            IsLegacyMmt = true;
+    }
+
+    // Old records omit this flag. Only an explicit Other observation carries it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAuthoredOther { get; set; }
+
+    public static ObjectiveMetricInputV2? FromDaily(ObjectiveMeasureEntryDto metric)
+    {
+        if (metric.MeasureType is not ((int)ObjectiveMeasureType.MMT or (int)ObjectiveMeasureType.JointMobility or (int)ObjectiveMeasureType.Other) &&
+            !metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
+        {
+            return null;
+        }
+
+        return new ObjectiveMetricInputV2
+        {
+            IsAuthoredOther = metric.MeasureType == (int)ObjectiveMeasureType.Other && metric.AuthoredOtherFromWorkspace != false,
+            IsLegacyMmt = metric.IsLegacyMmt,
+            Name = metric.Specificity ?? string.Empty,
+            MovementId = metric.MovementId,
+            MotionMode = metric.MotionMode,
+            Side = metric.Side,
+            Unit = metric.Unit,
+            ReferenceDocumentPath = metric.ReferenceDocumentPath,
+            ReferenceVersion = metric.ReferenceVersion,
+
+            BodyPart = Enum.TryParse<BodyPart>(metric.BodyPart, ignoreCase: true, out var parsed) ? parsed : BodyPart.Other,
+            MetricType = metric.MeasureType switch
+            {
+                (int)ObjectiveMeasureType.MMT => MetricType.MMT,
+                (int)ObjectiveMeasureType.JointMobility => MetricType.JointMobility,
+                (int)ObjectiveMeasureType.ROM => MetricType.ROM,
+                (int)ObjectiveMeasureType.Girth => MetricType.Girth,
+                _ => MetricType.Other
+            },
+            Value = metric.Value,
+            IsWithinNormalLimits = metric.IsWithinNormalLimits,
+            PreviousValue = metric.BaselineValue,
+            NormValue = metric.Notes
+        };
+    }
+
     public static ObjectiveMetricInputV2 FromMetric(ObjectiveMetric metric) => new()
     {
         Name = metric.Name ?? string.Empty,

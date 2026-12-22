@@ -50,7 +50,10 @@ public class DailyNoteService : IDailyNoteService
         _overrideService = overrideService;
     }
 
-    public async Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteRequest request, CancellationToken ct = default)
+    public Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteRequest request, CancellationToken ct = default)
+        => SaveDraftAsync(request, null, ct);
+
+    private async Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteRequest request, string? rawContent, CancellationToken ct)
     {
         var saveResponse = new DailyNoteSaveResponse();
 
@@ -136,16 +139,24 @@ public class DailyNoteService : IDailyNoteService
                 n.SignedUtc == null,
                 ct);
 
-        if (note is not null && TryDeserializeWorkspacePayload(note.ContentJson, out var existingWorkspace)
-            && (existingWorkspace?.DailyTreatment?.Questionnaire is not null || existingWorkspace?.IntakeOutcomes is not null))
+        TryDeserializeWorkspacePayload(note?.ContentJson, out var existingWorkspace);
+        if (existingWorkspace?.DailyTreatment?.Questionnaire is not null || existingWorkspace?.IntakeOutcomes is not null)
         {
             saveResponse.IsValid = false;
             saveResponse.Errors = ["Open the note workspace to preserve the versioned questionnaire or submitted intake outcome evidence."];
             return saveResponse;
         }
 
-        var contentJson = SerializeStoredDailyContent(request.Content, request.DateOfService);
-        var dimensionErrors = ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, contentJson);
+        var workspace = MapDailyRequestContentToWorkspacePayload(request.Content, request.DateOfService);
+        var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_db, note,
+            JsonSerializer.Serialize(workspace, _json), ct);
+        var priorObjective = existingWorkspace?.Objective ?? ObjectiveMetricDimensions.ReadObjective(note?.ContentJson, out _);
+        var savedMetrics = ObjectiveMetricDimensions.SavedMeasurements(priorObjective, savedGrades);
+        PreserveHistoricalOtherRows(workspace.Objective.Metrics, savedMetrics);
+        var contentJson = JsonSerializer.Serialize(workspace, _json);
+        IReadOnlyList<string> dimensionErrors = rawContent is null ? [] : ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, rawContent, savedGrades);
+        if (dimensionErrors.Count == 0)
+            dimensionErrors = ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, contentJson, savedGrades);
         if (dimensionErrors.Count > 0)
         {
             saveResponse.IsValid = false; saveResponse.Errors = dimensionErrors.ToList(); return saveResponse;
@@ -311,12 +322,15 @@ public class DailyNoteService : IDailyNoteService
     public Task<DailyNoteSaveResponse> SaveDraftAsync(SaveDailyNoteJsonRequest request, CancellationToken ct = default)
     {
         var content = request.Content;
+        string? rawWorkspace = null;
         if (content.ValueKind == JsonValueKind.Object)
         {
-            var errors = ObjectiveMetricDimensions.ValidateJsonRevision(null, content.GetRawText());
-            if (errors.Count > 0)
-                return Task.FromResult(new DailyNoteSaveResponse { IsValid = false, Errors = errors.ToList() });
-
+            if (content.EnumerateObject().Any(p => p.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase)))
+            {
+                rawWorkspace = content.GetRawText();
+                if (ObjectiveMetricDimensions.HasInvalidMeasurementList(rawWorkspace))
+                    return Task.FromResult(new DailyNoteSaveResponse { IsValid = false, Errors = ["Supply a valid measurements list."] });
+            }
             // The public Daily contract names the list objectiveMeasures instead of metrics.
             var hasVersion = content.EnumerateObject().Any(p => p.Name.Equals("measurementSchemaVersion", StringComparison.OrdinalIgnoreCase)
                 && p.Value.ValueKind != JsonValueKind.Null);
@@ -339,15 +353,16 @@ public class DailyNoteService : IDailyNoteService
             DateOfService = request.DateOfService,
             Content = daily,
             Override = request.Override
-        }, ct);
+        }, rawWorkspace, ct);
     }
 
     public async Task<DailyNoteResponse?> GetByIdAsync(Guid noteId, CancellationToken ct = default)
     {
         var note = await _db.ClinicalNotes
+            .Include(n => n.ObjectiveMetrics)
             .FirstOrDefaultAsync(n => n.Id == noteId && n.NoteType == NoteType.Daily && !n.IsAddendum, ct);
         if (note == null) return null;
-        var dto = DeserializeStoredDailyContent(note.ContentJson, note.DateOfService);
+        var dto = DeserializeStoredDailyContent(note.ContentJson, note.DateOfService, note.ObjectiveMetrics);
         var taxonomySelectionsByNoteId = await LoadTreatmentTaxonomySelectionsByNoteIdAsync([note.Id], ct);
         ApplyTreatmentTaxonomySelections(dto, taxonomySelectionsByNoteId, note.Id);
         return new DailyNoteResponse
@@ -365,6 +380,7 @@ public class DailyNoteService : IDailyNoteService
     public async Task<List<DailyNoteResponse>> GetForPatientAsync(Guid patientId, int limit = 30, CancellationToken ct = default)
     {
         var notes = await _db.ClinicalNotes
+            .Include(n => n.ObjectiveMetrics)
             .Where(n => n.PatientId == patientId && n.NoteType == NoteType.Daily && !n.IsAddendum)
             .OrderByDescending(n => n.DateOfService)
             .Take(limit)
@@ -373,7 +389,7 @@ public class DailyNoteService : IDailyNoteService
 
         return notes.Select(n =>
         {
-            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService);
+            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService, n.ObjectiveMetrics);
             ApplyTreatmentTaxonomySelections(dto, taxonomySelectionsByNoteId, n.Id);
             return new DailyNoteResponse
             {
@@ -405,6 +421,7 @@ public class DailyNoteService : IDailyNoteService
 
         var noteQuery = _db.ClinicalNotes
             .AsNoTracking()
+            .Include(n => n.ObjectiveMetrics)
             .Where(n => n.NoteType == NoteType.Daily && !n.IsAddendum && matchingIds.Contains(n.Id));
 
         if (patientId.HasValue)
@@ -418,7 +435,7 @@ public class DailyNoteService : IDailyNoteService
 
         return notes.Select(n =>
         {
-            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService);
+            var dto = DeserializeStoredDailyContent(n.ContentJson, n.DateOfService, n.ObjectiveMetrics);
             ApplyTreatmentTaxonomySelections(dto, taxonomySelectionsByNoteId, n.Id);
             return new DailyNoteResponse
             {
@@ -711,7 +728,24 @@ public class DailyNoteService : IDailyNoteService
             ct);
     }
 
-    private static DailyNoteContentDto DeserializeStoredDailyContent(string? contentJson, DateTime dateOfService)
+    private static void PreserveHistoricalOtherRows(IEnumerable<ObjectiveMetricInputV2> incoming,
+        IEnumerable<ObjectiveMetricInputV2> saved)
+    {
+        // The Daily DTO cannot distinguish an old Other row from an identical new one.
+        var historical = saved.Where(row => row.MetricType == MetricType.Other && !row.IsAuthoredOther)
+            .Select(row => JsonSerializer.Serialize(row, _json)).ToList();
+        if (historical.Count == 0) return;
+        foreach (var row in incoming.Where(row => row.MetricType == MetricType.Other).OrderBy(row => row.IsAuthoredOther))
+        {
+            var explicitlyAuthored = row.IsAuthoredOther;
+            row.IsAuthoredOther = false;
+            var matched = historical.Remove(JsonSerializer.Serialize(row, _json));
+            row.IsAuthoredOther = explicitlyAuthored && !matched;
+        }
+    }
+
+    private static DailyNoteContentDto DeserializeStoredDailyContent(string? contentJson, DateTime dateOfService,
+        IEnumerable<ObjectiveMetric>? stored = null)
     {
         var normalizedContentJson = NoteWriteService.NormalizeContentJson(
             NoteType.Daily,
@@ -722,12 +756,28 @@ public class DailyNoteService : IDailyNoteService
         if (TryDeserializeWorkspacePayload(normalizedContentJson, out var workspacePayload) &&
             workspacePayload is not null)
         {
+            workspacePayload.Objective.Metrics = ObjectiveMetricDimensions.SavedMeasurements(workspacePayload.Objective,
+                stored?.Select(ObjectiveMetricInputV2.FromMetric));
             return MapWorkspaceDailyContent(workspacePayload);
         }
 
-        return string.IsNullOrWhiteSpace(normalizedContentJson)
+        var daily = string.IsNullOrWhiteSpace(normalizedContentJson)
             ? new DailyNoteContentDto()
             : JsonSerializer.Deserialize<DailyNoteContentDto>(normalizedContentJson, _json) ?? new DailyNoteContentDto();
+        if (daily.MeasurementSchemaVersion is null or 1)
+        {
+            foreach (var row in daily.ObjectiveMeasures ?? [])
+                if (row?.MeasureType == (int)ObjectiveMeasureType.MMT && !string.IsNullOrWhiteSpace(row.MovementId))
+                    row.IsLegacyMmt = true;
+        }
+        if (stored is not null && daily.MeasurementSchemaVersion is null)
+        {
+            var legacy = ObjectiveMetricDimensions.ReadObjective(normalizedContentJson, out _)?.Metrics ?? [];
+            var merged = ObjectiveMetricDimensions.SavedMeasurements(new WorkspaceObjectiveV2 { Metrics = legacy },
+                stored.Select(ObjectiveMetricInputV2.FromMetric));
+            daily.ObjectiveMeasures.AddRange(merged.Skip(legacy.Count).Select(MapObjectiveMetric).OfType<ObjectiveMeasureEntryDto>());
+        }
+        return daily;
     }
 
     private static DailyNoteContentDto DeserializeRequestDailyContent(JsonElement content, DateTime dateOfService)
@@ -765,9 +815,6 @@ public class DailyNoteService : IDailyNoteService
             return new DailyNoteContentDto();
         }
     }
-
-    private static string SerializeStoredDailyContent(DailyNoteContentDto content, DateTime dateOfService)
-        => JsonSerializer.Serialize(MapDailyRequestContentToWorkspacePayload(content, dateOfService), _json);
 
     private async Task<Dictionary<Guid, List<TreatmentTaxonomySelectionDto>>> LoadTreatmentTaxonomySelectionsByNoteIdAsync(
         IEnumerable<Guid> noteIds,
@@ -975,7 +1022,7 @@ public class DailyNoteService : IDailyNoteService
                 MeasurementSchemaVersion = content.MeasurementSchemaVersion,
                 PrimaryBodyPart = ParseBodyPart(content.BodyParts),
                 Metrics = content.ObjectiveMeasures
-                    .Select(MapObjectiveMetric)
+                    .Select(ObjectiveMetricInputV2.FromDaily)
                     .Where(item => item is not null)
                     .Cast<ObjectiveMetricInputV2>()
                     .ToList(),
@@ -1039,16 +1086,20 @@ public class DailyNoteService : IDailyNoteService
 
     private static ObjectiveMeasureEntryDto? MapObjectiveMetric(ObjectiveMetricInputV2 metric)
     {
-        if (!metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
+        if (!GradedObservations.IsUnclassified(metric) && !GradedObservations.IsGraded(metric.MetricType) &&
+            !metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
         {
             return null;
         }
 
         return new ObjectiveMeasureEntryDto
         {
+            AuthoredOtherFromWorkspace = metric.IsAuthoredOther,
+            IsLegacyMmt = metric.IsLegacyMmt,
             MeasureType = metric.MetricType switch
             {
                 MetricType.MMT => (int)ObjectiveMeasureType.MMT,
+                MetricType.JointMobility => (int)ObjectiveMeasureType.JointMobility,
                 MetricType.ROM => (int)ObjectiveMeasureType.ROM,
                 MetricType.Girth => (int)ObjectiveMeasureType.Girth,
                 _ => (int)ObjectiveMeasureType.Other
@@ -1060,43 +1111,11 @@ public class DailyNoteService : IDailyNoteService
             Unit = metric.Unit,
             ReferenceDocumentPath = metric.ReferenceDocumentPath,
             ReferenceVersion = metric.ReferenceVersion,
-            Specificity = string.IsNullOrWhiteSpace(metric.Name) ? null : metric.Name,
+            Specificity = metric.Name,
             Value = metric.Value,
             IsWithinNormalLimits = metric.IsWithinNormalLimits,
             BaselineValue = metric.PreviousValue,
             Notes = metric.NormValue
-        };
-    }
-
-    private static ObjectiveMetricInputV2? MapObjectiveMetric(ObjectiveMeasureEntryDto metric)
-    {
-        if (!metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
-        {
-            return null;
-        }
-
-        return new ObjectiveMetricInputV2
-        {
-            Name = metric.Specificity ?? string.Empty,
-            MovementId = metric.MovementId,
-            MotionMode = metric.MotionMode,
-            Side = metric.Side,
-            Unit = metric.Unit,
-            ReferenceDocumentPath = metric.ReferenceDocumentPath,
-            ReferenceVersion = metric.ReferenceVersion,
-
-            BodyPart = ParseBodyPart(metric.BodyPart),
-            MetricType = metric.MeasureType switch
-            {
-                (int)ObjectiveMeasureType.MMT => MetricType.MMT,
-                (int)ObjectiveMeasureType.ROM => MetricType.ROM,
-                (int)ObjectiveMeasureType.Girth => MetricType.Girth,
-                _ => MetricType.Other
-            },
-            Value = metric.Value,
-            IsWithinNormalLimits = metric.IsWithinNormalLimits,
-            PreviousValue = metric.BaselineValue,
-            NormValue = metric.Notes
         };
     }
 

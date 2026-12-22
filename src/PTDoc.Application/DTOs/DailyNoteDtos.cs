@@ -97,6 +97,13 @@ public class ActivityEntryDto
 
 public class ObjectiveMeasureEntryDto
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsLegacyMmt { get; set; }
+
+    // Internal workspace projection metadata. The public Daily contract supplies MeasureType.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool? AuthoredOtherFromWorkspace { get; set; }
+
     public bool IsWithinNormalLimits { get; set; }
     public string? MovementId { get; set; }
     public RomMotionMode? MotionMode { get; set; }

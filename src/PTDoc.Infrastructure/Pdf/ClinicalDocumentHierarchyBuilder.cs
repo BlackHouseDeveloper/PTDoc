@@ -185,6 +185,9 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
                 Paragraph("Functional Changes Narrative", BuildDailySubjectiveSummary(daily, workspace))),
             Section("Treatment", ClinicalDocumentSourceKind.Note,
                 BuildDailyTreatmentTable(daily, workspace, context.CptCodes),
+                BuildGradedObservationTable(noteData, workspace, MetricType.MMT),
+                BuildGradedObservationTable(noteData, workspace, MetricType.JointMobility),
+                BuildGradedObservationTable(noteData, workspace, MetricType.Other),
                 BuildRangeOfMotionTable(noteData, workspace),
                 Paragraph("Additional Comments", FirstNonEmpty(
                     daily?.AssessmentComments,
@@ -405,7 +408,9 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
             Paragraph("Posture Findings", BuildPostureSummary(workspace)),
             Paragraph("Palpation Findings", BuildPalpationSummary(workspace)),
             BuildSpecialTestTable(noteData, workspace),
-            BuildManualMuscleTestingTable(workspace),
+            BuildGradedObservationTable(noteData, workspace, MetricType.MMT),
+            BuildGradedObservationTable(noteData, workspace, MetricType.JointMobility),
+            BuildGradedObservationTable(noteData, workspace, MetricType.Other),
             BuildRangeOfMotionTable(noteData, workspace),
             Paragraph("Additional Findings", workspace?.Objective.ClinicalObservationNotes));
     }
@@ -418,7 +423,9 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
             BuildOutcomeMeasureTable(context),
             Paragraph("Posture Findings", BuildPostureSummary(workspace)),
             Paragraph("Palpation Findings", BuildPalpationSummary(workspace)),
-            BuildManualMuscleTestingTable(workspace),
+            BuildGradedObservationTable(noteData, workspace, MetricType.MMT),
+            BuildGradedObservationTable(noteData, workspace, MetricType.JointMobility),
+            BuildGradedObservationTable(noteData, workspace, MetricType.Other),
             BuildRangeOfMotionTable(noteData, workspace),
             Paragraph("Additional Findings", workspace?.Objective.ClinicalObservationNotes));
     }
@@ -479,36 +486,32 @@ public sealed class ClinicalDocumentHierarchyBuilder : IClinicalDocumentHierarch
             rows: rows);
     }
 
-    private static ClinicalDocumentNode BuildManualMuscleTestingTable(NoteWorkspaceV2Payload? workspace)
+    private static ClinicalDocumentNode? BuildGradedObservationTable(NoteExportDto noteData, NoteWorkspaceV2Payload? workspace, MetricType kind)
     {
-        var rows = workspace?.Objective.Metrics
-            .Where(metric => metric.MetricType == MetricType.MMT)
-            .Select(metric => Row(
-                "Manual Muscle Testing",
-                metric.BodyPart.ToString(),
-                "-",
-                Fallback(metric.NormValue),
-                Fallback(metric.PreviousValue),
-                string.Empty,
-                Fallback(metric.Value),
-                string.Empty,
-                metric.IsWithinNormalLimits ? "Within Normal Limits" : "Needs Review"))
-            .ToList() ?? [];
-
-        return TableNode("Manual Muscle Testing Table", ClinicalDocumentSourceKind.Note,
-            columns:
-            [
-                Column("family", "Family"),
-                Column("type", "Type"),
-                Column("specific", "Specific"),
-                Column("normalScore", "Normal Score"),
-                Column("initialScore", "Initial Score"),
-                Column("initialDeficit", "Initial Deficit"),
-                Column("currentScore", "Current Score"),
-                Column("currentDeficit", "Current Deficit"),
-                Column("observation", "Observation")
-            ],
-            rows: rows);
+        var metrics = ObjectiveMetricDimensions.SavedMeasurements(workspace?.Objective, noteData.StoredLegacyGrades)
+            .OfType<ObjectiveMetricInputV2>();
+        var rows = metrics.Where(m => kind == MetricType.Other
+                ? GradedObservations.IsUnclassified(m)
+                : m.MetricType == kind && GradedObservations.IsStructured(m))
+            .Select(m => Row(m.BodyPart.ToString(), kind == MetricType.Other
+                    ? $"{(m.IsAuthoredOther ? "Other measurement" : "Historical, unclassified")}: {(string.IsNullOrWhiteSpace(m.Name) ? m.MovementId : m.Name)}"
+                    : string.IsNullOrWhiteSpace(m.Name) ? m.MovementId : m.Name,
+                m.Side ?? (GradedObservations.IsStructured(m) ? "Unsided" : "Side not recorded"),
+                Fallback(m.NormValue), Fallback(m.PreviousValue), Fallback(m.Value), Fallback(m.Unit),
+                m.IsWithinNormalLimits ? "Within Normal Limits" : "Needs Review",
+                string.Join("; ", new[] { m.ReferenceDocumentPath, m.ReferenceVersion }.Where(v => !string.IsNullOrWhiteSpace(v)))))
+            .ToList();
+        if (rows.Count == 0 && (kind != MetricType.MMT || noteData.NoteType == NoteType.Daily)) return null;
+        var title = kind switch
+        {
+            MetricType.MMT => "Manual Muscle Testing Table",
+            MetricType.JointMobility => "Joint Mobility Table",
+            _ => metrics.Any(m => m.IsAuthoredOther) ? "Other and unclassified observations" : "Historical observations (unclassified)"
+        };
+        return TableNode(title, ClinicalDocumentSourceKind.Note,
+            columns: [Column("region", "Region"), Column("movement", "Movement / assessment"), Column("side", "Side"),
+                Column("reference", "Reference"), Column("prior", "Previous"), Column("current", "Current"),
+                Column("unit", "Unit"), Column("status", "Observation"), Column("source", "Grading source")], rows: rows);
     }
 
     private static ClinicalDocumentNode BuildRangeOfMotionTable(NoteExportDto noteData, NoteWorkspaceV2Payload? workspace)

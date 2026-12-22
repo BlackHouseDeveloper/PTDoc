@@ -2622,7 +2622,8 @@ public class SyncEngine : ISyncEngine
                         ?? existing.ContentJson;
                     DailyQuestionnaireDefinition.ValidateJsonWrite(existing.ContentJson, updatedContentJson);
                     PTDoc.Application.Notes.Workspace.ProgressActivityTracking.ValidateJsonWrite(existing.ContentJson, updatedContentJson);
-                    ObjectiveMetricDimensions.EnsureValidJsonRevision(null, updatedContentJson);
+                    var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_context, existing, updatedContentJson, cancellationToken);
+                    ObjectiveMetricDimensions.EnsureValidJsonRevision(existing.ContentJson, updatedContentJson, savedGrades);
                     var normalizedContentJson = NoteWriteService.NormalizeContentJson(
                         existing.NoteType,
                         updatedIsReEvaluation,
@@ -2641,7 +2642,7 @@ public class SyncEngine : ISyncEngine
                     await IntakeEncounterRules.ValidateNoteTypeChangeAsync(_context, existing, existing.NoteType,
                         updatedIsReEvaluation, isDryNeedling, cancellationToken);
 
-                    ObjectiveMetricDimensions.EnsureValidJsonRevision(existing.ContentJson, normalizedContentJson);
+                    ObjectiveMetricDimensions.EnsureValidJsonRevision(existing.ContentJson, normalizedContentJson, savedGrades);
                     existing.CreatedUtc = TryGetDateTime(root, "createdUtc") ?? TryGetDateTime(root, "CreatedUtc") ?? existing.CreatedUtc;
                     existing.ParentNoteId = TryGetGuid(root, "parentNoteId") ?? TryGetGuid(root, "ParentNoteId") ?? existing.ParentNoteId;
                     existing.IsAddendum = TryGetBool(root, "isAddendum") ?? TryGetBool(root, "IsAddendum") ?? existing.IsAddendum;

@@ -2819,19 +2819,20 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false, "4/5")]
-    [InlineData(true, false, null)]
-    [InlineData(false, true, null)]
-    public async Task NonRomPreview_MatchesOneUnnamedLegacyRowOnly(bool secondHistory, bool secondCurrent, string? expected)
+    [InlineData(MetricType.Girth, false, false, "4/5")]
+    [InlineData(MetricType.MMT, false, false, null)]
+    [InlineData(MetricType.Girth, true, false, null)]
+    [InlineData(MetricType.Girth, false, true, null)]
+    public async Task NonRomPreview_PreservesUnclassifiedGradesAndOnlyMatchesUnambiguousOtherMeasures(MetricType kind, bool secondHistory, bool secondCurrent, string? expected)
     {
         var patient = new Patient { FirstName = "Synthetic", LastName = "Strength", ClinicId = Guid.NewGuid() };
         var prior = new ClinicalNote { PatientId = patient.Id, ClinicId = patient.ClinicId, DateOfService = DateTime.UnixEpoch };
-        prior.ObjectiveMetrics.Add(new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "4/5" });
+        prior.ObjectiveMetrics.Add(new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = kind, Value = "4/5" });
         if (secondHistory)
-            prior.ObjectiveMetrics.Add(new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "3/5" });
-        var rows = new List<ObjectiveMetricInputV2> { new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "5/5" } };
+            prior.ObjectiveMetrics.Add(new ObjectiveMetric { BodyPart = BodyPart.Knee, MetricType = kind, Value = "3/5" });
+        var rows = new List<ObjectiveMetricInputV2> { new() { Name = "Flexion", BodyPart = BodyPart.Knee, MetricType = kind, Value = "5/5" } };
         if (secondCurrent)
-            rows.Add(new() { Name = "Extension", BodyPart = BodyPart.Knee, MetricType = MetricType.MMT, Value = "4/5" });
+            rows.Add(new() { Name = "Extension", BodyPart = BodyPart.Knee, MetricType = kind, Value = "4/5" });
         var draft = new ClinicalNote
         {
             PatientId = patient.Id,
@@ -2907,6 +2908,251 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
             Payload = loaded.Payload
         }));
         Assert.Equal(6, await _context.ObjectiveMetrics.CountAsync(m => m.NoteId == loaded.NoteId));
+    }
+
+    [Fact]
+    public async Task UnversionedWorkspaceReconcilesSharedAndTypedOnlyGradesBeforeReplacingRows()
+    {
+        var patient = new Patient { FirstName = "Synthetic", LastName = "Mixed", ClinicId = Guid.NewGuid() };
+        var payload = new NoteWorkspaceV2Payload
+        {
+            Objective = new()
+            {
+                Metrics =
+                [
+                    new() { MetricType = MetricType.ROM, BodyPart = BodyPart.Knee, Value = "110" },
+                    new() { MetricType = MetricType.Other, BodyPart = BodyPart.Knee, Name = "Original label", Value = "shared" },
+                    new() { MetricType = MetricType.Other, BodyPart = BodyPart.Knee, IsAuthoredOther = true, Value = "editable" }
+                ]
+            }
+        };
+        var note = new ClinicalNote
+        {
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            NoteType = NoteType.Evaluation,
+            DateOfService = new DateTime(2026, 3, 1),
+            ContentJson = JsonSerializer.Serialize(payload)
+        };
+        note.ObjectiveMetrics.Add(new() { MetricType = MetricType.Other, BodyPart = BodyPart.Knee, Value = "shared" });
+        note.ObjectiveMetrics.Add(new() { MetricType = MetricType.Other, BodyPart = BodyPart.Hip, Value = "typed only" });
+        for (var i = 0; i < 2; i++)
+            note.ObjectiveMetrics.Add(new() { MetricType = MetricType.MMT, BodyPart = BodyPart.Knee, Value = "archived" });
+        _context.AddRange(patient, note);
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+
+        var loaded = (await _service.LoadAsync(patient.Id, note.Id))!;
+        var rows = loaded.Payload.Objective.Metrics;
+        Assert.Equal(6, rows.Count);
+        Assert.Equal("Original label", Assert.Single(rows, row => row.Value == "shared").Name);
+        Assert.Equal(2, rows.Count(row => row.Value == "archived"));
+        Assert.Single(rows, row => row.Value == "typed only");
+        var request = new NoteWorkspaceV2SaveRequest
+        {
+            PatientId = patient.Id,
+            NoteId = note.Id,
+            DateOfService = note.DateOfService,
+            NoteType = note.NoteType,
+            Payload = loaded.Payload
+        };
+        var historical = rows.First(row => row.Value == "archived");
+        rows.Remove(historical);
+        Assert.False((await _service.SaveAsync(request)).IsValid);
+        Assert.Equal(4, await _context.ObjectiveMetrics.CountAsync(m => m.NoteId == note.Id));
+        rows.Add(historical);
+        Assert.Single(rows, row => row.IsAuthoredOther).Value = "updated";
+        var saved = await _service.SaveAsync(request);
+        Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
+        _context.ChangeTracker.Clear();
+        var reloaded = (await _service.LoadAsync(patient.Id, note.Id))!;
+        var after = reloaded.Payload.Objective.Metrics;
+        Assert.Equal(6, after.Count);
+        Assert.Equal("updated", Assert.Single(after, row => row.IsAuthoredOther).Value);
+        after.RemoveAll(row => row.IsAuthoredOther);
+        request.Payload = reloaded.Payload;
+        Assert.True((await _service.SaveAsync(request)).IsValid);
+        var persisted = await _context.ObjectiveMetrics.AsNoTracking().Where(m => m.NoteId == note.Id).ToListAsync();
+        Assert.Equal(5, persisted.Count);
+        Assert.Equal(2, persisted.Count(row => row.Value == "archived"));
+        Assert.Single(persisted, row => row.Value == "typed only");
+        Assert.DoesNotContain(persisted, row => row.Value == "updated");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(null)]
+    public async Task PreviousStrengthRequiresAConfirmedV2GradeEvenWhenTheLegacyValueMatchesTheCatalog(int? version)
+    {
+        var patient = new Patient { FirstName = "Synthetic", LastName = "History", ClinicId = Guid.NewGuid() };
+        var row = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        row.Value = GradedObservations.Grades(MetricType.MMT)[3];
+        var objective = new WorkspaceObjectiveV2 { MeasurementSchemaVersion = version, Metrics = [row] };
+        var prior = new ClinicalNote
+        {
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            DateOfService = DateTime.UnixEpoch,
+            ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload { Objective = objective })
+        };
+        prior.ObjectiveMetrics.Add(new()
+        {
+            MetricType = MetricType.MMT,
+            BodyPart = row.BodyPart,
+            MovementId = row.MovementId,
+            Name = row.Name,
+            Side = row.Side,
+            Unit = row.Unit,
+            ReferenceDocumentPath = row.ReferenceDocumentPath,
+            ReferenceVersion = row.ReferenceVersion,
+            Value = row.Value
+        });
+        objective.MeasurementSchemaVersion = 2;
+        var confirmedJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload { Objective = objective });
+        row.Value = "";
+        var draft = new ClinicalNote
+        {
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            DateOfService = prior.DateOfService.AddDays(1),
+            ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload { Objective = objective })
+        };
+        _context.AddRange(patient, prior, draft);
+        await _context.SaveChangesAsync();
+        var loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Null(Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+        var history = (await _service.LoadAsync(patient.Id, prior.Id))!.Payload;
+        Assert.True(Assert.Single(history.Objective.Metrics).IsLegacyMmt);
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(prior.ContentJson, confirmedJson));
+        history.Objective.MeasurementSchemaVersion = 2;
+        var promoted = JsonSerializer.Serialize(history);
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(prior.ContentJson, promoted));
+        prior.ContentJson = promoted;
+        await _context.SaveChangesAsync();
+        loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Null(Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+        prior.ContentJson = confirmedJson;
+        await _context.SaveChangesAsync();
+        loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Equal(GradedObservations.Grades(MetricType.MMT)[3], Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+    }
+
+    [Fact]
+    public async Task PreviousStrengthCountsOneConfirmedGradeAlongsideAnIdenticalLegacyCopy()
+    {
+        var patient = new Patient { FirstName = "Synthetic", LastName = "History", ClinicId = Guid.NewGuid() };
+        var grade = GradedObservations.Grades(MetricType.MMT)[3];
+        static ObjectiveMetricInputV2 Strength() => GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        ClinicalNote Note(DateTime date, params ObjectiveMetricInputV2[] rows) => new()
+        {
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            DateOfService = date,
+            ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+            {
+                Objective = new() { MeasurementSchemaVersion = 2, Metrics = rows.ToList() }
+            })
+        };
+        static ObjectiveMetric TypedCopy(ObjectiveMetricInputV2 row) => new()
+        {
+            MetricType = row.MetricType,
+            BodyPart = row.BodyPart,
+            MovementId = row.MovementId,
+            Name = row.Name,
+            Side = row.Side,
+            Unit = row.Unit,
+            Value = row.Value
+        };
+
+        var legacy = Strength();
+        legacy.IsLegacyMmt = true;
+        legacy.Value = grade;
+        var confirmed = Strength();
+        confirmed.Value = grade;
+        var prior = Note(DateTime.UnixEpoch, legacy, confirmed);
+        prior.ObjectiveMetrics.Add(TypedCopy(legacy));
+        prior.ObjectiveMetrics.Add(TypedCopy(confirmed));
+        var draft = Note(prior.DateOfService.AddDays(1), Strength());
+        _context.AddRange(patient, prior, draft);
+        await _context.SaveChangesAsync();
+
+        var loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Equal(grade, Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+        Assert.Equal(2, await _context.ObjectiveMetrics.CountAsync(m => m.NoteId == prior.Id));
+
+        // Separate notes on the same day still provide two independent candidates.
+        var second = Note(prior.DateOfService, confirmed);
+        second.ObjectiveMetrics.Add(TypedCopy(confirmed));
+        _context.Add(second);
+        await _context.SaveChangesAsync();
+        loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Null(Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+    }
+
+    [Fact]
+    public async Task SeparateGrades_SqliteRoundTripKeepsKindsAndSidesAndRejectsCrossGrade()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        using var context = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options);
+        await context.Database.EnsureCreatedAsync();
+        var service = CreateService(context);
+        var patient = new Patient { FirstName = "Synthetic", LastName = "Grades", ClinicId = Guid.NewGuid() };
+        context.Clinics.Add(new Clinic { Id = patient.ClinicId!.Value, Name = "Synthetic", Slug = "synthetic-grades" });
+        context.Patients.Add(patient);
+        await context.SaveChangesAsync();
+        var rom = ObjectiveMetricDimensions.CreateRomRows(BodyPart.Knee, new("knee:flexion", "Flexion", null, "degrees", null, null)).ToList();
+        rom[0].Value = "105";
+        var mmt = GradedObservations.SeedMmt(rom, []);
+        mmt[0].Value = GradedObservations.Grades(MetricType.MMT)[9];
+        mmt[1].Value = GradedObservations.Grades(MetricType.MMT)[10];
+        var left = GradedObservations.New(BodyPart.Knee, MetricType.JointMobility, "joint:1", "Retained assessment", "Left");
+        var right = GradedObservations.New(BodyPart.Knee, MetricType.JointMobility, "joint:1", "Removed assessment", "Right");
+        left.Value = GradedObservations.Grades(MetricType.JointMobility)[2];
+        right.Value = GradedObservations.Grades(MetricType.JointMobility)[3];
+        var saved = await service.SaveAsync(new()
+        {
+            PatientId = patient.Id,
+            NoteType = NoteType.Evaluation,
+            DateOfService = new(2026, 3, 1),
+            Payload = new() { Objective = new() { MeasurementSchemaVersion = 2, Metrics = rom.Concat(mmt).Concat([left, right]).ToList() } }
+        });
+        Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
+        var loaded = await service.LoadAsync(patient.Id, saved.Workspace!.NoteId);
+        Assert.NotNull(loaded);
+        var typed = await context.ObjectiveMetrics.Where(m => m.NoteId == loaded.NoteId).AsNoTracking().ToListAsync();
+        Assert.Equal(8, typed.Count);
+        Assert.Equal("105", typed.Single(m => m.MetricType == MetricType.ROM && m.Side == "Left" && m.MotionMode == RomMotionMode.Active).Value);
+        Assert.Equal(left.Value, typed.Single(m => m.MetricType == MetricType.JointMobility && m.Side == "Left").Value);
+        Assert.Equal(right.Value, typed.Single(m => m.MetricType == MetricType.JointMobility && m.Side == "Right").Value);
+        var before = (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
+        var strength = loaded.Payload.Objective.Metrics.Single(m => m.MetricType == MetricType.MMT && m.Side == "Left");
+        strength.Value = left.Value;
+        var revision = new NoteWorkspaceV2SaveRequest
+        {
+            PatientId = patient.Id,
+            NoteId = loaded.NoteId,
+            NoteType = NoteType.Evaluation,
+            DateOfService = loaded.DateOfService,
+            ExpectedLastModifiedUtc = loaded.LastModifiedUtc,
+            Payload = loaded.Payload
+        };
+        var rejected = await service.SaveAsync(revision);
+        Assert.False(rejected.IsValid);
+        Assert.Equal(before, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        Assert.Equal(mmt[0].Value, (await context.ObjectiveMetrics.AsNoTracking().SingleAsync(m => m.MetricType == MetricType.MMT && m.Side == "Left")).Value);
+
+        strength.Value = mmt[0].Value;
+        loaded.Payload.Objective.Metrics.RemoveAll(m => m.MetricType == MetricType.ROM || m.MetricType == MetricType.JointMobility && m.Side == "Right");
+        var removed = await service.SaveAsync(revision);
+        Assert.True(removed.IsValid, string.Join("; ", removed.Errors));
+        var after = await service.LoadAsync(patient.Id, loaded.NoteId);
+        Assert.Equal(2, after!.Payload.Objective.MeasurementSchemaVersion);
+        var remaining = after.Payload.Objective.Metrics;
+        Assert.Equal(2, remaining.Count(m => m.MetricType == MetricType.MMT));
+        Assert.Equal(left.Value, Assert.Single(remaining, m => m.MetricType == MetricType.JointMobility).Value);
+        Assert.Equal(3, await context.ObjectiveMetrics.CountAsync(m => m.NoteId == loaded.NoteId));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.SaveAsync(revision));
     }
 
 }

@@ -48,6 +48,10 @@ public abstract class ObjectiveEditorRow
 
 public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
 {
+    public bool IsLegacyMmt { get; set; }
+    internal bool IsHistorical => MetricType == MetricType.Other && !IsAuthoredOther ||
+        MetricType == MetricType.MMT && (IsLegacyMmt || string.IsNullOrWhiteSpace(MovementId));
+    public bool IsAuthoredOther { get; set; }
     public string? MovementId { get; set; }
     public RomMotionMode? MotionMode { get; set; }
     public string? ReferenceDocumentPath { get; set; }
@@ -63,6 +67,36 @@ public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
     public string? NormValue { get; set; }
     public bool IsWithinNormalLimits { get; set; }
 
+    internal ObjectiveMetricInputV2 Dimensions() => new()
+    {
+        BodyPart = Enum.TryParse<BodyPart>(BodyPart, out var region) ? region : PTDoc.Core.Models.BodyPart.Other,
+        MetricType = MetricType,
+        IsLegacyMmt = IsLegacyMmt,
+        MovementId = MovementId,
+        Name = Name,
+        Side = Side,
+        Unit = Unit,
+        MotionMode = MotionMode
+    };
+
+    internal static ObjectiveMetricRowEntry FromGrade(ObjectiveMetricInputV2 grade) => new()
+    {
+        BodyPart = grade.BodyPart.ToString(),
+        MetricType = grade.MetricType,
+        MovementId = grade.MovementId,
+        Name = grade.Name,
+        Side = grade.Side,
+        Unit = grade.Unit,
+        ReferenceDocumentPath = grade.ReferenceDocumentPath,
+        ReferenceVersion = grade.ReferenceVersion
+    };
+
+    internal static void SeedMmt(List<ObjectiveMetricRowEntry> rows, IEnumerable<ObjectiveMetricInputV2> rom)
+    {
+        var seeds = GradedObservations.SeedMmt(rom, rows.Select(row => row.Dimensions()));
+        rows.AddRange(seeds.Select(FromGrade));
+    }
+
     public string GetMeasurementResult()
     {
         var value = Value?.Trim() ?? string.Empty;
@@ -72,6 +106,11 @@ public sealed class ObjectiveMetricRowEntry : ObjectiveEditorRow
 
     public string GetMeasurementLabel()
     {
+        if (GradedObservations.IsGraded(MetricType) && !string.IsNullOrWhiteSpace(MovementId))
+        {
+            var assessment = string.IsNullOrWhiteSpace(Name) ? MovementId : Name;
+            return $"{BodyPart} {assessment} ({Side ?? "Unsided"})";
+        }
         if (MetricType != MetricType.ROM) return Name?.Trim() ?? string.Empty;
         var movement = string.IsNullOrWhiteSpace(Name) ? MovementId : Name.Trim();
         if (string.IsNullOrWhiteSpace(movement) && string.IsNullOrWhiteSpace(Value) && string.IsNullOrWhiteSpace(PreviousValue) &&

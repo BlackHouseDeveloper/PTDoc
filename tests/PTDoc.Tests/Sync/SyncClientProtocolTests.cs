@@ -2716,4 +2716,227 @@ public class SyncClientProtocolTests
         Assert.Equal("103", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Value);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReceiveClientPushAsync_MetadataOnlyUpdatePreservesMixedLegacyGrades(bool echoContent)
+    {
+        using var context = CreateInMemoryContext();
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new() { Metrics = [new() { MetricType = MetricType.Other, Value = "JSON only" }] }
+        };
+        var original = JsonSerializer.Serialize(payload);
+        await SeedClinicalNoteAsync(context, original);
+        var note = await context.ClinicalNotes.SingleAsync();
+        var typed = new ObjectiveMetric { NoteId = note.Id, MetricType = MetricType.Other, Value = "typed only" };
+        context.ObjectiveMetrics.Add(typed);
+        await context.SaveChangesAsync();
+
+        var dateOfService = note.DateOfService.Date.AddDays(-1);
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        var result = await engine.ReceiveClientPushAsync(new ClientSyncPushRequest
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote",
+                ServerId = note.Id,
+                OperationId = Guid.NewGuid(),
+                Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1),
+                DataJson = echoContent
+                    ? JsonSerializer.Serialize(new { dateOfService, contentJson = original })
+                    : JsonSerializer.Serialize(new { dateOfService })
+            }]
+        });
+        Assert.Equal(1, result.AcceptedCount);
+        Assert.Equal(0, result.ErrorCount);
+        var saved = await context.ClinicalNotes.AsNoTracking().SingleAsync();
+        Assert.Equal(dateOfService, saved.DateOfService);
+        var stored = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal("JSON only", Assert.Single(stored.Objective.Metrics).Value);
+        var preserved = await context.ObjectiveMetrics.AsNoTracking().SingleAsync();
+        Assert.Equal((typed.Id, "typed only"), (preserved.Id, preserved.Value));
+    }
+
+    [Fact]
+    public async Task ReceiveClientPushAsync_UnversionedOtherRemovalKeepsOneMatchingHistoricalCopy()
+    {
+        using var context = CreateInMemoryContext();
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new()
+            {
+                Metrics =
+                [
+                    new() { MetricType = MetricType.Other, Value = "shared" },
+                    new() { MetricType = MetricType.Other, Value = "shared", IsAuthoredOther = true }
+                ]
+            }
+        };
+        await SeedClinicalNoteAsync(context, JsonSerializer.Serialize(payload));
+        var note = await context.ClinicalNotes.SingleAsync();
+        foreach (var row in payload.Objective.Metrics)
+            context.ObjectiveMetrics.Add(new() { NoteId = note.Id, MetricType = row.MetricType, BodyPart = row.BodyPart, Value = row.Value });
+        await context.SaveChangesAsync();
+
+        payload.Objective.Metrics.RemoveAll(row => row.IsAuthoredOther);
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        var result = await engine.ReceiveClientPushAsync(new ClientSyncPushRequest
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote",
+                ServerId = note.Id,
+                OperationId = Guid.NewGuid(),
+                Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1),
+                DataJson = JsonSerializer.Serialize(new { contentJson = JsonSerializer.Serialize(payload) })
+            }]
+        });
+        Assert.Equal(1, result.AcceptedCount);
+        var saved = await context.ClinicalNotes.AsNoTracking().SingleAsync();
+        var stored = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.False(Assert.Single(stored.Objective.Metrics).IsAuthoredOther);
+        Assert.Equal("shared", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Value);
+    }
+
+    [Theory]
+    [InlineData(MetricType.Other, 1)]
+    [InlineData(MetricType.JointMobility, 2)]
+    public async Task ReceiveClientPushAsync_MixedLegacyUpgradeRequiresTheTypedOnlyObservation(MetricType kind, int version)
+    {
+        using var context = CreateInMemoryContext();
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new() { Metrics = [new() { MetricType = MetricType.ROM, BodyPart = BodyPart.Knee, Value = "100" }] }
+        };
+        var original = JsonSerializer.Serialize(payload);
+        await SeedClinicalNoteAsync(context, original);
+        var note = await context.ClinicalNotes.SingleAsync();
+        var typed = new ObjectiveMetric { NoteId = note.Id, BodyPart = BodyPart.Knee, MetricType = kind, Value = "archived" };
+        if (kind == MetricType.JointMobility)
+        {
+            typed.MovementId = "joint:1";
+            typed.Side = "Right";
+            typed.Unit = "grade";
+            typed.Value = GradedObservations.Grades(kind)[2];
+            typed.PreviousValue = GradedObservations.Grades(kind)[3];
+        }
+        context.ObjectiveMetrics.Add(typed);
+        await context.SaveChangesAsync();
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        ClientSyncPushRequest Request() => new()
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote", ServerId = note.Id, OperationId = Guid.NewGuid(), Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1), DataJson = JsonSerializer.Serialize(new { contentJson = JsonSerializer.Serialize(payload) })
+            }]
+        };
+        payload.Objective.MeasurementSchemaVersion = version;
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).ErrorCount);
+        Assert.Equal(original, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        Assert.Equal(typed.Id, (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Id);
+        payload.Objective.Metrics.Add(ObjectiveMetricInputV2.FromMetric(typed));
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).AcceptedCount);
+        var saved = await context.ObjectiveMetrics.AsNoTracking().SingleAsync(m => m.MetricType == kind);
+        Assert.Equal((typed.Value, typed.PreviousValue, typed.MovementId, typed.Side), (saved.Value, saved.PreviousValue, saved.MovementId, saved.Side));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("knee:flexion")]
+    public async Task ReceiveClientPushAsync_PreservesJsonOnlyDailyHistoryWithRepeatedRows(string? movementId)
+    {
+        using var context = CreateInMemoryContext();
+        var legacy = new { measureType = (int)ObjectiveMeasureType.MMT, movementId, specificity = "Original", value = "archived" };
+        var original = JsonSerializer.Serialize(new { objectiveMeasures = new[] { legacy, legacy } });
+        await SeedClinicalNoteAsync(context, original);
+        var note = await context.ClinicalNotes.SingleAsync();
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        ClientSyncPushRequest Request(int copies) => new()
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote", ServerId = note.Id, OperationId = Guid.NewGuid(), Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1),
+                DataJson = JsonSerializer.Serialize(new
+                {
+                    contentJson = JsonSerializer.Serialize(new { objectiveMeasures = Enumerable.Repeat(legacy, copies), assessmentComments = "Edited" })
+                })
+            }]
+        };
+
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(1))).ErrorCount);
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(3))).ErrorCount);
+        Assert.Equal(original, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(2))).AcceptedCount);
+        var updated = (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
+        using var document = JsonDocument.Parse(updated);
+        Assert.Equal(2, document.RootElement.GetProperty("objectiveMeasures").GetArrayLength());
+        Assert.Equal("Edited", document.RootElement.GetProperty("assessmentComments").GetString());
+    }
+
+    [Fact]
+    public async Task ReceiveClientPushAsync_SeparateGradesRejectsCrossKindReplayWithoutMutatingSnapshot()
+    {
+        using var context = CreateInMemoryContext();
+        await SeedClinicalNoteAsync(context, "{}");
+        var note = await context.ClinicalNotes.SingleAsync();
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        var strength = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        var joint = GradedObservations.New(BodyPart.Knee, MetricType.JointMobility, "joint:1", "Accessory", "Right");
+        strength.Value = GradedObservations.Grades(MetricType.MMT)[9];
+        strength.PreviousValue = GradedObservations.Grades(MetricType.MMT)[8];
+        joint.Value = GradedObservations.Grades(MetricType.JointMobility)[3];
+        joint.PreviousValue = GradedObservations.Grades(MetricType.JointMobility)[2];
+        var payload = new NoteWorkspaceV2Payload { NoteType = NoteType.Daily, Objective = new() { MeasurementSchemaVersion = 2, Metrics = [strength, joint] } };
+        ClientSyncPushRequest Request() => new()
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote", ServerId = note.Id, OperationId = Guid.NewGuid(), Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1), DataJson = JsonSerializer.Serialize(new { contentJson = JsonSerializer.Serialize(payload) })
+            }]
+        };
+        var first = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(1, first.AcceptedCount);
+        var before = (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
+        var pull = await engine.GetClientDeltaAsync(DateTime.UnixEpoch, ["ObjectiveMetric"]);
+        var rows = pull.Items.Select(item => JsonSerializer.Deserialize<ObjectiveMetric>(item.DataJson)!).ToList();
+        Assert.Equal(2, rows.Count);
+        foreach (var original in payload.Objective.Metrics)
+        {
+            var copy = Assert.Single(rows, row => row.MetricType == original.MetricType);
+            Assert.Equal(ObjectiveMetricDimensions.Key(original), ObjectiveMetricDimensions.Key(copy));
+            Assert.Equal((original.Value, original.PreviousValue, original.ReferenceDocumentPath, original.ReferenceVersion),
+                (copy.Value, copy.PreviousValue, copy.ReferenceDocumentPath, copy.ReferenceVersion));
+        }
+        joint.MetricType = MetricType.Other;
+        joint.IsAuthoredOther = true;
+        joint.Unit = null;
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).ErrorCount);
+        joint.MetricType = MetricType.JointMobility;
+        joint.IsAuthoredOther = false;
+        joint.Unit = "grade";
+        strength.Value = joint.Value;
+        var invalidGrade = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(1, invalidGrade.ErrorCount);
+        strength.MovementId = null;
+        var unidentified = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(0, unidentified.AcceptedCount);
+        Assert.Equal(1, unidentified.ErrorCount);
+        payload.Objective.MeasurementSchemaVersion = 1;
+        payload.Objective.Metrics.Clear();
+        var downgrade = await engine.ReceiveClientPushAsync(Request());
+        Assert.Equal(1, downgrade.ErrorCount);
+        Assert.Equal(before, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        Assert.Equal(GradedObservations.Grades(MetricType.MMT)[9],
+            (await context.ObjectiveMetrics.AsNoTracking().SingleAsync(row => row.MetricType == MetricType.MMT)).Value);
+    }
+
 }

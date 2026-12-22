@@ -240,8 +240,26 @@
 
                 <div class="soap-review-page__field-panel">
                     <span class="soap-review-page__field-label">Manual Muscle Test</span>
-                    <span class="soap-review-page__field-value">@GetManualMuscleTest()</span>
+                    <span class="soap-review-page__field-value">@GetGradedSummary(MetricType.MMT)</span>
                 </div>
+                <div class="soap-review-page__field-panel">
+                    <span class="soap-review-page__field-label">Joint Mobility</span>
+                    <span class="soap-review-page__field-value">@GetGradedSummary(MetricType.JointMobility)</span>
+                </div>
+                @if (Note.Objective.Metrics.Any(row => row.IsAuthoredOther))
+                {
+                    <div class="soap-review-page__field-panel">
+                        <span class="soap-review-page__field-label">Other measurements</span>
+                        <span class="soap-review-page__field-value">@GetGradedSummary(MetricType.Other)</span>
+                    </div>
+                }
+                @if (Note.Objective.Metrics.Any(IsUnclassified))
+                {
+                    <div class="soap-review-page__field-panel">
+                        <span class="soap-review-page__field-label">Historical observations (unclassified)</span>
+                        <span class="soap-review-page__field-value">@string.Join(" • ", Note.Objective.Metrics.Where(IsUnclassified).Select(FormatMetric))</span>
+                    </div>
+                }
             </div>
 
             <div class="soap-review-page__field-panel">
@@ -708,10 +726,12 @@
         return entries.Count == 0 ? EmptyState : string.Join(" • ", entries);
     }
 
-    private string GetManualMuscleTest()
+    private static bool IsUnclassified(ObjectiveMetricRowEntry row) => row.IsHistorical;
+
+    private string GetGradedSummary(MetricType kind)
     {
         var entries = Note.Objective.Metrics
-            .Where(metric => metric.MetricType == PTDoc.Core.Models.MetricType.MMT)
+            .Where(metric => metric.MetricType == kind && !IsUnclassified(metric))
             .Select(FormatMetric)
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .ToList();
@@ -929,10 +949,8 @@
     private static string FormatMetric(ObjectiveMetricRowEntry entry)
     {
         var label = entry.GetMeasurementLabel();
-        if (string.IsNullOrWhiteSpace(label))
-        {
-            return string.Empty;
-        }
+        if (string.IsNullOrWhiteSpace(label) && (IsUnclassified(entry) || entry.IsAuthoredOther)) label = entry.MetricType.ToString();
+        if (string.IsNullOrWhiteSpace(label)) return string.Empty;
 
         var parts = new List<string> { label };
         var result = entry.GetMeasurementResult();
