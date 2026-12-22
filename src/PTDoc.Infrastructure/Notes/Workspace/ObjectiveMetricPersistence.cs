@@ -48,7 +48,7 @@ public static class ObjectiveMetricPersistence
     {
         if (note is null || !ObjectiveMetricDimensions.NeedsStoredGradeSnapshot(note.ContentJson, incomingJson)) return [];
         var stored = await db.ObjectiveMetrics.AsNoTracking().Where(m => m.NoteId == note.Id &&
-            (m.MetricType == MetricType.MMT || m.MetricType == MetricType.Other)).ToListAsync(ct);
+            (m.MetricType == MetricType.MMT || m.MetricType == MetricType.Other || m.MetricType == MetricType.JointMobility)).ToListAsync(ct);
         return stored.Select(ObjectiveMetricInputV2.FromMetric).ToList();
     }
 

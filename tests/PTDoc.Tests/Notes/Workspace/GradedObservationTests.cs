@@ -150,6 +150,22 @@ public sealed class GradedObservationTests
     }
 
     [Fact]
+    public void UnmarkedOtherRequiresOneSavedCopyPerIncomingObservation()
+    {
+        var archived = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, Name = "Original", Value = "same" };
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { Metrics = [archived] } };
+        var one = JsonSerializer.Serialize(payload);
+        payload.Objective.Metrics.Add(archived);
+        var two = JsonSerializer.Serialize(payload);
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(null, one));
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(one, two));
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(two, one));
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(two, two));
+        payload.Objective.Metrics[1] = new() { MetricType = MetricType.Other, IsAuthoredOther = true, Name = "Original", Value = "same" };
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(one, JsonSerializer.Serialize(payload)));
+    }
+
+    [Fact]
     public void AnAuthoredOtherMarkerCannotReclassifyAnExistingHistoricalRow()
     {
         var row = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, Value = "archived" };
@@ -161,6 +177,30 @@ public sealed class GradedObservationTests
         Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(authored, original));
         payload.Objective.Metrics.Clear();
         Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(original, JsonSerializer.Serialize(payload)));
+    }
+
+    [Fact]
+    public void JointPromotionAllowsAFilledComparisonButCannotEraseStoredValuesOrProvenance()
+    {
+        var grades = GradedObservations.Grades(MetricType.JointMobility);
+        var joint = GradedObservations.New(BodyPart.Knee, MetricType.JointMobility, "joint:1", "Patella", "Right");
+        joint.Value = grades[2];
+        joint.ReferenceVersion = "original";
+        var stored = JsonSerializer.Deserialize<ObjectiveMetricInputV2>(JsonSerializer.Serialize(joint))!;
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = 2, Metrics = [joint] } };
+        IReadOnlyList<string> Validate() => ObjectiveMetricDimensions.ValidateJsonRevision("{}", JsonSerializer.Serialize(payload), [stored]);
+
+        joint.PreviousValue = grades[3];
+        Assert.Empty(Validate());
+        stored.PreviousValue = joint.PreviousValue;
+        joint.PreviousValue = null;
+        Assert.NotEmpty(Validate());
+        joint.PreviousValue = stored.PreviousValue;
+        joint.Value = "";
+        Assert.NotEmpty(Validate());
+        joint.Value = stored.Value;
+        joint.ReferenceVersion = null;
+        Assert.NotEmpty(Validate());
     }
 
     [Fact]

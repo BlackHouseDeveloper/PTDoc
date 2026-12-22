@@ -119,7 +119,7 @@ public static class ObjectiveMetricEndpoints
             metric.ReferenceVersion = grade.ReferenceVersion;
         }
 
-        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)]);
+        var errors = ObjectiveMetricDimensions.Validate([DirectWriteInput(metric)]);
         if (errors.Count > 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
 
@@ -202,7 +202,7 @@ public static class ObjectiveMetricEndpoints
         var jsonError = await UpdateMeasurementJsonAsync(db, note, original, metric, cancellationToken);
         if (jsonError is not null) return jsonError;
         // Other authorship is recorded in the matching JSON row and checked there.
-        var errors = ObjectiveMetricDimensions.Validate([ObjectiveMetricInputV2.FromMetric(metric)],
+        var errors = ObjectiveMetricDimensions.Validate([DirectWriteInput(metric)],
             savedRow.MetricType == MetricType.Other ? null : [savedRow]);
         if (errors.Count > 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["measurement"] = errors.ToArray() });
@@ -371,8 +371,7 @@ public static class ObjectiveMetricEndpoints
         var baseline = createWithMetadata ? root.ToJsonString() : null;
         if (original is null)
         {
-            var created = ObjectiveMetricInputV2.FromMetric(updated!);
-            created.IsAuthoredOther = created.MetricType == MetricType.Other;
+            var created = DirectWriteInput(updated!);
             row = JsonSerializer.SerializeToNode(created, JsonOptions)!.AsObject();
             rows.Add(row);
         }
@@ -427,6 +426,15 @@ public static class ObjectiveMetricEndpoints
         }
         note.ContentJson = root.ToJsonString();
         return null;
+    }
+
+    // The direct API explicitly selects Other. For updates, the JSON guard above
+    // rejects any change to an unmarked historical row before field validation.
+    private static ObjectiveMetricInputV2 DirectWriteInput(ObjectiveMetric metric)
+    {
+        var input = ObjectiveMetricInputV2.FromMetric(metric);
+        input.IsAuthoredOther = metric.MetricType == MetricType.Other;
+        return input;
     }
 
     private static IResult MeasurementConflict() =>

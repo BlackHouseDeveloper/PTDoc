@@ -73,6 +73,17 @@ The [review summary](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#pullr
 
 `PreviousStrengthCountsOneConfirmedGradeAlongsideAnIdenticalLegacyCopy` passed in both the focused and Core CI suites. The test confirms that the draft shows the previous grade, both source rows remain intact and the comparison stays blank when two distinct notes qualify on the same date.
 
+### Review at `47625cea`
+
+The [latest review](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#pullrequestreview-6449148450) added two valid findings. The complete review history contains 16 threads, including nine outdated diff locations, 14 replies, 21 review submissions and no conversation comments. The seven substantive summaries link to inline findings 30 times. Those links are duplicates. The separate prior-grade concern in the preceding summary brings the total to 17 unique findings. No minimized comments, suppressed findings or “Previously missed” items appeared in the retrieved pages. The generated CSS exclusion contains no finding.
+
+The 14 resolved findings and the prior-grade concern are outdated on this head. The evidence above covers the first 13. Commit `c576edee` reconciles authored Other rows on Daily and offline saves. Commit `47625cea` counts each confirmed prior grade once. Both sets of regressions passed on the published baseline.
+
+| Valid finding | Evidence and correction |
+| --- | --- |
+| [Extra unmarked Other copies](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r5008373939) | Once validation consumed the last saved copy, another unmarked row without movement or mode could bypass the duplicate check. Each unmarked Other now requires its own exact saved match. The direct API marks explicit Other inputs for validation after checking the stored JSON on edits. Historical rows remain protected. |
+| [Joint grades stored only in typed rows](https://github.com/BlackHouseDeveloper/PTDoc/pull/178#discussion_r5008374000) | Daily, PUT and sync omitted joint mobility from the saved snapshot. Including it alone would still allow deletion because a structured joint can normally be removed. Before replacing all typed rows, the workspace and versioned writers now require each typed-only joint to survive the first replacement with its recorded values and provenance. A missing previous grade can be filled. Once the note is at schema v2, explicit removal remains available. |
+
 ## Development specification
 
 ### User Problem
@@ -146,6 +157,10 @@ SQLite, SQL Server and PostgreSQL applied migrations with no model drift. SQLite
 The Release build and the Debug API and Web builds passed. All 675 focused tests and 3,125 Core CI tests passed. RBAC passed 82 tests, Tenancy 89, OfflineSync 136 and Compliance 132. All nine format checks passed. Each provider applied migrations without model drift. SQLite and SQL Server each passed both applicable tests. PostgreSQL passed all five, including the three provider-specific cases skipped elsewhere. Chromium passed at 390, 768 and 1440 px in 25.0 seconds.
 
 **December 21 prior-grade follow-up.** The Release test build and Debug API and Web builds passed. All 676 focused tests, 3,126 Core CI tests, 82 RBAC tests, 89 Tenancy tests, 136 OfflineSync tests and 132 Compliance tests passed. All nine format checks passed. SQLite, SQL Server and PostgreSQL applied migrations with no model drift. SQLite and SQL Server each passed both applicable tests. All five PostgreSQL tests passed, including the three skipped on other providers. Chromium passed at 390, 768 and 1440 px in 25.2 seconds.
+
+**December 21 verification of the two findings at `47625cea`.** All four new cases passed. `UnmarkedOtherRequiresOneSavedCopyPerIncomingObservation` checks extra and missing copies and explicit authorship. `JointPromotionAllowsAFilledComparisonButCannotEraseStoredValuesOrProvenance` checks current and previous grades and source retention. `TypedOnlyJointSurvivesWorkspacePutAndDailyPromotionChecks` checks rejected incomplete writes, complete promotion and later removal. `ReceiveClientPushAsync_MixedLegacyUpgradeRequiresTheTypedOnlyObservation` covers offline joint promotion as well as Other history.
+
+The Release test build passed with 680 focused tests, 3,129 Core CI tests, 82 RBAC tests, 89 Tenancy tests, 137 OfflineSync tests and 132 Compliance tests passing. Eight format checks passed on the first run. After a whitespace-only correction in the endpoint test, the test project passed the ninth check. The resumed run applied migrations without model drift on all three providers. SQLite and SQL Server each passed both applicable tests. PostgreSQL passed all five, including the three provider-specific cases skipped elsewhere. The Debug API and Web builds passed. Chromium passed at 390, 768 and 1440 px in 26.2 seconds.
 
 ### Release build, regressions and formatting
 

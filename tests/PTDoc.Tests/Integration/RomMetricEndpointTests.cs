@@ -268,6 +268,85 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
         Assert.Equal(strength.Value, Assert.Single(after.ObjectiveMetrics).Value);
     }
 
+    [Fact]
+    public async Task TypedOnlyJointSurvivesWorkspacePutAndDailyPromotionChecks()
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var payload = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.Daily,
+            Objective = new() { Metrics = [new() { MetricType = MetricType.ROM, BodyPart = BodyPart.Knee, Value = "105" }] }
+        };
+        var (patient, note, _) = await SeedMeasuredNoteAsync(payload);
+        var grades = GradedObservations.Grades(MetricType.JointMobility);
+        var joint = new ObjectiveMetric
+        {
+            NoteId = note.Id,
+            MetricType = MetricType.JointMobility,
+            BodyPart = BodyPart.Knee,
+            MovementId = "joint:1",
+            Side = "Right",
+            Name = "Patella",
+            Unit = "grade",
+            Value = grades[2],
+            PreviousValue = grades[3],
+            ReferenceDocumentPath = "source.md",
+            ReferenceVersion = "v1"
+        };
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.ObjectiveMetrics.Add(joint);
+            await db.SaveChangesAsync();
+        }
+
+        // Workspace saves replace all typed rows even without a measurement version.
+        using var workspace = await client.PostAsJsonAsync("/api/v2/notes/workspace/", new NoteWorkspaceV2SaveRequest
+        {
+            PatientId = patient.Id,
+            NoteId = note.Id,
+            NoteType = note.NoteType,
+            DateOfService = note.DateOfService,
+            Payload = payload
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, workspace.StatusCode);
+        payload.Objective.MeasurementSchemaVersion = 2;
+        using var put = await client.PutAsJsonAsync($"/api/v1/notes/{note.Id}", new UpdateNoteRequest { ContentJson = JsonSerializer.Serialize(payload) });
+        Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
+
+        var content = (await client.GetFromJsonAsync<DailyNoteResponse>($"/api/v1/daily-notes/{note.Id}"))!.Content;
+        content.MeasurementSchemaVersion = 2;
+        var observation = Assert.Single(content.ObjectiveMeasures, m => m.MovementId == joint.MovementId);
+        Task<HttpResponseMessage> SaveDaily() =>
+            client.PostAsJsonAsync("/api/v1/daily-notes/", new { patientId = patient.Id, note.DateOfService, content });
+        content.ObjectiveMeasures.Remove(observation);
+        using var incomplete = await SaveDaily();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, incomplete.StatusCode);
+        var unchanged = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(note.ContentJson, unchanged.ContentJson);
+        Assert.Contains(unchanged.ObjectiveMetrics, row => row.Id == joint.Id);
+
+        content.ObjectiveMeasures.Add(observation);
+        using var complete = await SaveDaily();
+        complete.EnsureSuccessStatusCode();
+        var saved = await ReadStoredNoteAsync(note.Id);
+        var typed = Assert.Single(saved.ObjectiveMetrics, m => m.MetricType == MetricType.JointMobility);
+        var json = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var recorded = Assert.Single(json.Objective.Metrics, m => m.MetricType == MetricType.JointMobility);
+        Assert.Equal(2, json.Objective.MeasurementSchemaVersion);
+        foreach (var row in new[] { recorded, ObjectiveMetricInputV2.FromMetric(typed) })
+        {
+            Assert.Equal(ObjectiveMetricDimensions.Key(joint), ObjectiveMetricDimensions.Key(row));
+            Assert.Equal((joint.Value, joint.PreviousValue, joint.ReferenceDocumentPath, joint.ReferenceVersion),
+                (row.Value, row.PreviousValue, row.ReferenceDocumentPath, row.ReferenceVersion));
+        }
+
+        content.ObjectiveMeasures.Remove(observation);
+        using var removal = await SaveDaily();
+        removal.EnsureSuccessStatusCode();
+        Assert.DoesNotContain((await ReadStoredNoteAsync(note.Id)).ObjectiveMetrics, m => m.MetricType == MetricType.JointMobility);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

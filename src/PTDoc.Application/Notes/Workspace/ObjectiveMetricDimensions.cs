@@ -69,8 +69,6 @@ public static class ObjectiveMetricDimensions
         var historical = (savedRows ?? []).Where(GradedObservations.RequiresLegacyPreservation)
             .GroupBy(row => JsonSerializer.Serialize(row, JsonOptions))
             .ToDictionary(group => group.Key, group => group.Count());
-        var authoredOtherCells = (savedRows ?? []).Where(row => row is { MetricType: MetricType.Other, IsAuthoredOther: true })
-            .Select(Key).ToHashSet();
         foreach (var m in rows)
         {
             if (m is null || m.Value is null)
@@ -88,8 +86,8 @@ public static class ObjectiveMetricDimensions
                     historical[snapshot] = copies - 1;
                     continue;
                 }
-                if (m.MetricType == MetricType.Other && authoredOtherCells.Contains(Key(m)))
-                    errors.Add("Preserve the explicit Other designation when updating this measurement.");
+                if (m.MetricType == MetricType.Other)
+                    errors.Add("Only an unchanged saved observation can be unclassified. Mark new Other observations as authored.");
             }
             if (m.IsLegacyMmt)
                 errors.Add("Only an unchanged historical MMT observation can retain its original scale.");
@@ -113,7 +111,7 @@ public static class ObjectiveMetricDimensions
     }
     /// <summary>Used by workspace, legacy note and offline writes, never by historical readers.</summary>
     public static IReadOnlyList<string> ValidateJsonRevision(string? existingJson, string? incomingJson,
-        IEnumerable<ObjectiveMetricInputV2>? storedMetrics = null)
+        IEnumerable<ObjectiveMetricInputV2>? storedMetrics = null, bool replacesAllMetrics = false)
     {
         var old = ReadObjective(existingJson, out var invalidOldMeasurements);
         var current = ReadObjective(incomingJson, out var invalidNewMeasurements);
@@ -129,6 +127,21 @@ public static class ObjectiveMetricDimensions
             needsGradingSchema && version != 2)
             return ["Use a compatible note editor to preserve the measurement kinds, dimensions and their schema version."];
         var saved = SavedMeasurements(old, storedMetrics);
+        // SavedMeasurements appends typed-only rows after the recorded JSON rows.
+        // Protect them during the first full replacement. Later v2 edits can remove a joint.
+        var recordedCount = old?.Metrics?.Count ?? 0;
+        if ((version is not null || replacesAllMetrics) && saved.Count > recordedCount)
+        {
+            var incoming = (current?.Metrics ?? []).Where(m => m.MetricType == MetricType.JointMobility).ToList();
+            foreach (var joint in saved.Skip(recordedCount).Where(m => m.MetricType == MetricType.JointMobility))
+            {
+                // The draft preview can fill a previously empty comparison.
+                var index = incoming.FindIndex(row => SameStoredMeasurement(row, joint, allowNewPreviousValue: true));
+                if (index < 0)
+                    return ["Preserve the stored joint-mobility observations when upgrading this note."];
+                incoming.RemoveAt(index);
+            }
+        }
         // Older Daily projections can echo schema v2 while mapping a joint grade to Other.
         var gradedMovements = saved.Where(m => m is not null && GradedObservations.IsStructured(m))
             .Select(m => Key(m) with { Type = MetricType.Other }).ToHashSet();
@@ -170,14 +183,17 @@ public static class ObjectiveMetricDimensions
         string.IsNullOrEmpty(stored.Name) && stored.MovementId is null && stored.MotionMode is null &&
         stored.PreviousValue is null && stored.NormValue is null && stored.ReferenceDocumentPath is null && stored.ReferenceVersion is null;
 
-    public static bool SameStoredMeasurement(ObjectiveMetricInputV2 row, ObjectiveMetricInputV2 stored, bool allowMissingMetadata = false)
+    public static bool SameStoredMeasurement(ObjectiveMetricInputV2 row, ObjectiveMetricInputV2 stored,
+        bool allowMissingMetadata = false, bool allowNewPreviousValue = false)
     {
         if ((row.MetricType, row.BodyPart, row.Value, row.Side, row.Unit, row.IsWithinNormalLimits, row.MovementId, row.MotionMode) !=
             (stored.MetricType, stored.BodyPart, stored.Value, stored.Side, stored.Unit, stored.IsWithinNormalLimits, stored.MovementId, stored.MotionMode))
             return false;
         if (allowMissingMetadata && HasOnlyLegacyFields(stored)) return true;
-        return (row.Name, row.PreviousValue, row.NormValue, row.ReferenceDocumentPath, row.ReferenceVersion) ==
-            (stored.Name, stored.PreviousValue, stored.NormValue, stored.ReferenceDocumentPath, stored.ReferenceVersion);
+        if (row.PreviousValue != stored.PreviousValue && !(allowNewPreviousValue && string.IsNullOrWhiteSpace(stored.PreviousValue)))
+            return false;
+        return (row.Name, row.NormValue, row.ReferenceDocumentPath, row.ReferenceVersion) ==
+            (stored.Name, stored.NormValue, stored.ReferenceDocumentPath, stored.ReferenceVersion);
     }
 
     public static bool NeedsStoredGradeSnapshot(string existingJson, string? incomingJson)

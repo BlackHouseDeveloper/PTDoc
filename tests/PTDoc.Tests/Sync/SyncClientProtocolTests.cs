@@ -2803,8 +2803,10 @@ public class SyncClientProtocolTests
         Assert.Equal("shared", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Value);
     }
 
-    [Fact]
-    public async Task ReceiveClientPushAsync_MixedLegacyUpgradeRequiresTheTypedOnlyObservation()
+    [Theory]
+    [InlineData(MetricType.Other, 1)]
+    [InlineData(MetricType.JointMobility, 2)]
+    public async Task ReceiveClientPushAsync_MixedLegacyUpgradeRequiresTheTypedOnlyObservation(MetricType kind, int version)
     {
         using var context = CreateInMemoryContext();
         var payload = new NoteWorkspaceV2Payload
@@ -2815,7 +2817,15 @@ public class SyncClientProtocolTests
         var original = JsonSerializer.Serialize(payload);
         await SeedClinicalNoteAsync(context, original);
         var note = await context.ClinicalNotes.SingleAsync();
-        var typed = new ObjectiveMetric { NoteId = note.Id, BodyPart = BodyPart.Knee, MetricType = MetricType.Other, Value = "archived" };
+        var typed = new ObjectiveMetric { NoteId = note.Id, BodyPart = BodyPart.Knee, MetricType = kind, Value = "archived" };
+        if (kind == MetricType.JointMobility)
+        {
+            typed.MovementId = "joint:1";
+            typed.Side = "Right";
+            typed.Unit = "grade";
+            typed.Value = GradedObservations.Grades(kind)[2];
+            typed.PreviousValue = GradedObservations.Grades(kind)[3];
+        }
         context.ObjectiveMetrics.Add(typed);
         await context.SaveChangesAsync();
         var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
@@ -2827,13 +2837,14 @@ public class SyncClientProtocolTests
                 LastModifiedUtc = DateTime.UtcNow.AddMinutes(1), DataJson = JsonSerializer.Serialize(new { contentJson = JsonSerializer.Serialize(payload) })
             }]
         };
-        payload.Objective.MeasurementSchemaVersion = 1;
+        payload.Objective.MeasurementSchemaVersion = version;
         Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).ErrorCount);
         Assert.Equal(original, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
         Assert.Equal(typed.Id, (await context.ObjectiveMetrics.AsNoTracking().SingleAsync()).Id);
         payload.Objective.Metrics.Add(ObjectiveMetricInputV2.FromMetric(typed));
         Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).AcceptedCount);
-        Assert.Equal("archived", (await context.ObjectiveMetrics.AsNoTracking().SingleAsync(m => m.MetricType == MetricType.Other)).Value);
+        var saved = await context.ObjectiveMetrics.AsNoTracking().SingleAsync(m => m.MetricType == kind);
+        Assert.Equal((typed.Value, typed.PreviousValue, typed.MovementId, typed.Side), (saved.Value, saved.PreviousValue, saved.MovementId, saved.Side));
     }
 
     [Fact]
