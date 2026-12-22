@@ -204,6 +204,38 @@ public sealed class GradedObservationTests
     }
 
     [Fact]
+    public void OtherCannotReuseGradedIdentityByChangingTheLabelOrUnit()
+    {
+        var grade = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
+        grade.Value = GradedObservations.Grades(MetricType.MMT)[3];
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = 2, Metrics = [grade] } };
+        var saved = JsonSerializer.Serialize(payload);
+        var other = new ObjectiveMetricInputV2
+        {
+            MetricType = MetricType.Other,
+            IsAuthoredOther = true,
+            BodyPart = BodyPart.Knee,
+            MovementId = " KNEE:FLEXION ",
+            Side = "left",
+            Name = "Different label",
+            Value = "12"
+        };
+        payload.Objective.Metrics = [other];
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, JsonSerializer.Serialize(payload)));
+        other.Side = "Right";
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, JsonSerializer.Serialize(payload)));
+        other.Side = "Left";
+        other.BodyPart = BodyPart.Hip;
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, JsonSerializer.Serialize(payload)));
+
+        // An already saved, independent observation can still round-trip unchanged.
+        other.BodyPart = BodyPart.Knee;
+        payload.Objective.Metrics.Add(grade);
+        var existing = JsonSerializer.Serialize(payload);
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(existing, existing));
+    }
+
+    [Fact]
     public void RemovingTheLastStructuredRowRequiresAVersionTwoWriter()
     {
         var joint = GradedObservations.New(BodyPart.Cervical, MetricType.JointMobility, "joint:1", "Accessory", null);

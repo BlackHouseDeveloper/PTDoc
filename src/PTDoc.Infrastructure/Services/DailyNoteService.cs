@@ -150,9 +150,8 @@ public class DailyNoteService : IDailyNoteService
         var workspace = MapDailyRequestContentToWorkspacePayload(request.Content, request.DateOfService);
         var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_db, note,
             JsonSerializer.Serialize(workspace, _json), ct);
-        if (existingWorkspace is null && note is not null && TryReadLegacyDailyMeasures(note.ContentJson) is { Count: > 0 } legacy)
-            savedGrades = ObjectiveMetricDimensions.SavedMeasurements(new WorkspaceObjectiveV2 { Metrics = legacy }, savedGrades);
-        var savedMetrics = ObjectiveMetricDimensions.SavedMeasurements(existingWorkspace?.Objective, savedGrades);
+        var priorObjective = existingWorkspace?.Objective ?? ObjectiveMetricDimensions.ReadObjective(note?.ContentJson, out _);
+        var savedMetrics = ObjectiveMetricDimensions.SavedMeasurements(priorObjective, savedGrades);
         PreserveHistoricalOtherRows(workspace.Objective.Metrics, savedMetrics);
         var contentJson = JsonSerializer.Serialize(workspace, _json);
         IReadOnlyList<string> dimensionErrors = rawContent is null ? [] : ObjectiveMetricDimensions.ValidateJsonRevision(note?.ContentJson, rawContent, savedGrades);
@@ -729,24 +728,6 @@ public class DailyNoteService : IDailyNoteService
             ct);
     }
 
-    private static List<ObjectiveMetricInputV2>? TryReadLegacyDailyMeasures(string contentJson)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(contentJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
-            var measures = doc.RootElement.EnumerateObject()
-                .LastOrDefault(p => p.Name.Equals("objectiveMeasures", StringComparison.OrdinalIgnoreCase)).Value;
-            if (measures.ValueKind != JsonValueKind.Array) return null;
-            var rows = measures.Deserialize<List<ObjectiveMeasureEntryDto?>>(_json)?.OfType<ObjectiveMeasureEntryDto>()
-                .Select(MapObjectiveMetric).OfType<ObjectiveMetricInputV2>().ToList();
-            if (rows is not null)
-                foreach (var row in rows) row.IsAuthoredOther = false;
-            return rows;
-        }
-        catch (JsonException) { return null; }
-    }
-
     private static void PreserveHistoricalOtherRows(IEnumerable<ObjectiveMetricInputV2> incoming,
         IEnumerable<ObjectiveMetricInputV2> saved)
     {
@@ -785,7 +766,7 @@ public class DailyNoteService : IDailyNoteService
             : JsonSerializer.Deserialize<DailyNoteContentDto>(normalizedContentJson, _json) ?? new DailyNoteContentDto();
         if (stored is not null && daily.MeasurementSchemaVersion is null)
         {
-            var legacy = TryReadLegacyDailyMeasures(normalizedContentJson) ?? [];
+            var legacy = ObjectiveMetricDimensions.ReadObjective(normalizedContentJson, out _)?.Metrics ?? [];
             var merged = ObjectiveMetricDimensions.SavedMeasurements(new WorkspaceObjectiveV2 { Metrics = legacy },
                 stored.Select(ObjectiveMetricInputV2.FromMetric));
             daily.ObjectiveMeasures.AddRange(merged.Skip(legacy.Count).Select(MapObjectiveMetric).OfType<ObjectiveMeasureEntryDto>());
@@ -1035,7 +1016,7 @@ public class DailyNoteService : IDailyNoteService
                 MeasurementSchemaVersion = content.MeasurementSchemaVersion,
                 PrimaryBodyPart = ParseBodyPart(content.BodyParts),
                 Metrics = content.ObjectiveMeasures
-                    .Select(MapObjectiveMetric)
+                    .Select(ObjectiveMetricInputV2.FromDaily)
                     .Where(item => item is not null)
                     .Cast<ObjectiveMetricInputV2>()
                     .ToList(),
@@ -1129,42 +1110,6 @@ public class DailyNoteService : IDailyNoteService
             IsWithinNormalLimits = metric.IsWithinNormalLimits,
             BaselineValue = metric.PreviousValue,
             Notes = metric.NormValue
-        };
-    }
-
-    private static ObjectiveMetricInputV2? MapObjectiveMetric(ObjectiveMeasureEntryDto metric)
-    {
-        if (metric.MeasureType is not ((int)ObjectiveMeasureType.MMT or (int)ObjectiveMeasureType.JointMobility or (int)ObjectiveMeasureType.Other) &&
-            !metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
-        {
-            return null;
-        }
-
-        return new ObjectiveMetricInputV2
-        {
-            IsAuthoredOther = metric.MeasureType == (int)ObjectiveMeasureType.Other && metric.AuthoredOtherFromWorkspace != false,
-            IsLegacyMmt = metric.IsLegacyMmt,
-            Name = metric.Specificity ?? string.Empty,
-            MovementId = metric.MovementId,
-            MotionMode = metric.MotionMode,
-            Side = metric.Side,
-            Unit = metric.Unit,
-            ReferenceDocumentPath = metric.ReferenceDocumentPath,
-            ReferenceVersion = metric.ReferenceVersion,
-
-            BodyPart = ParseBodyPart(metric.BodyPart),
-            MetricType = metric.MeasureType switch
-            {
-                (int)ObjectiveMeasureType.MMT => MetricType.MMT,
-                (int)ObjectiveMeasureType.JointMobility => MetricType.JointMobility,
-                (int)ObjectiveMeasureType.ROM => MetricType.ROM,
-                (int)ObjectiveMeasureType.Girth => MetricType.Girth,
-                _ => MetricType.Other
-            },
-            Value = metric.Value,
-            IsWithinNormalLimits = metric.IsWithinNormalLimits,
-            PreviousValue = metric.BaselineValue,
-            NormValue = metric.Notes
         };
     }
 

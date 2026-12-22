@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using PTDoc.Application.DTOs;
 using PTDoc.Core.Models;
 
 namespace PTDoc.Application.Notes.Workspace;
@@ -142,11 +143,15 @@ public static class ObjectiveMetricDimensions
                 incoming.RemoveAt(index);
             }
         }
-        // Older Daily projections can echo schema v2 while mapping a joint grade to Other.
+        // Unit and label can change in an older writer's projection of a graded row.
+        static (BodyPart, string, string) Assessment(ObjectiveMetricInputV2 m) =>
+            (m.BodyPart, Normalize(m.MovementId), Normalize(m.Side));
         var gradedMovements = saved.Where(m => m is not null && GradedObservations.IsStructured(m))
-            .Select(m => Key(m) with { Type = MetricType.Other }).ToHashSet();
+            .Select(Assessment).ToHashSet();
         if (current?.Metrics?.Any(m => m is { MetricType: MetricType.Other } &&
-            !string.IsNullOrWhiteSpace(m.MovementId) && gradedMovements.Contains(Key(m))) == true)
+            gradedMovements.Contains(Assessment(m)) &&
+            !saved.Any(oldRow => oldRow is { MetricType: MetricType.Other } &&
+                oldRow.IsAuthoredOther == m.IsAuthoredOther && SameStoredMeasurement(m, oldRow))) == true)
             return ["A recorded graded observation cannot be reclassified as Other."];
         return Validate(current?.Metrics ?? [], saved);
     }
@@ -242,7 +247,7 @@ public static class ObjectiveMetricDimensions
         return invalid;
     }
 
-    private static WorkspaceObjectiveV2? ReadObjective(string? json, out bool invalidMeasurements)
+    public static WorkspaceObjectiveV2? ReadObjective(string? json, out bool invalidMeasurements)
     {
         invalidMeasurements = false;
         if (string.IsNullOrWhiteSpace(json)) return null;
@@ -251,12 +256,28 @@ public static class ObjectiveMetricDimensions
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
             var schema = Property(root, "schemaVersion");
-            if (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version)
+            if (schema.ValueKind == JsonValueKind.Undefined)
+            {
+                // Before the workspace envelope, Daily stored a different measure enum.
+                var measures = Property(root, "objectiveMeasures");
+                if (measures.ValueKind == JsonValueKind.Array)
+                {
+                    invalidMeasurements = true;
+                    var rows = measures.Deserialize<List<ObjectiveMeasureEntryDto?>>(JsonOptions)!
+                        .OfType<ObjectiveMeasureEntryDto>().Select(ObjectiveMetricInputV2.FromDaily)
+                        .OfType<ObjectiveMetricInputV2>().ToList();
+                    foreach (var row in rows) row.IsAuthoredOther = false;
+                    invalidMeasurements = rows.Any(row => row.Value is null);
+                    return new WorkspaceObjectiveV2 { Metrics = rows };
+                }
+            }
+            else if (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version)
                 || version != WorkspaceSchemaVersions.EvalReevalProgressV2) return null;
             var objective = Property(root, "objective");
             var marker = Property(objective, "measurementSchemaVersion");
             var metrics = Property(objective, "metrics");
             var versioned = marker.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+            if (versioned && schema.ValueKind == JsonValueKind.Undefined) return null;
             if (!versioned && metrics.ValueKind == JsonValueKind.Undefined) return null;
             invalidMeasurements = true;
             if (versioned && metrics.ValueKind != JsonValueKind.Array) return null;

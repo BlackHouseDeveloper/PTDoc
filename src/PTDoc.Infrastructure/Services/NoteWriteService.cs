@@ -475,6 +475,11 @@ public sealed class NoteWriteService(
             migrated |= MapLegacySoapSections(document.RootElement, payload);
             migrated |= MapLegacyWorkspacePayload(document.RootElement, noteType, payload);
             migrated |= MapLegacyTypedContent(contentJson, noteType, isReEvaluation, payload);
+            // A metadata-only update can normalize a pre-envelope note. Keep the
+            // original observations, including repeated entries, in that conversion.
+            if (migrated && !TryReadSchemaVersion(document.RootElement, out _) &&
+                ObjectiveMetricDimensions.ReadObjective(contentJson, out _) is { Metrics.Count: > 0 } objective)
+                payload.Objective.Metrics = objective.Metrics;
 
             return migrated;
         }

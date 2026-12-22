@@ -52,6 +52,21 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
         Assert.False(string.IsNullOrWhiteSpace(json.ReferenceVersion));
         Assert.Equal(typed.ReferenceVersion, json.ReferenceVersion);
 
+        using var direct = await client.PutAsJsonAsync($"{path}/{typed.Id}", new { MetricType = MetricType.Other, Unit = "seconds" });
+        Assert.Equal(HttpStatusCode.Conflict, direct.StatusCode);
+        json.MetricType = MetricType.Other;
+        json.IsAuthoredOther = true;
+        json.Name = "Renamed";
+        json.Unit = "seconds";
+        var replacement = new NoteWorkspaceV2Payload { NoteType = note.NoteType, Objective = objective };
+        using var whole = await client.PutAsJsonAsync($"/api/v1/notes/{note.Id}",
+            new UpdateNoteRequest { ContentJson = JsonSerializer.Serialize(replacement) });
+        Assert.Equal(HttpStatusCode.BadRequest, whole.StatusCode);
+        var unchanged = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(saved.ContentJson, unchanged.ContentJson);
+        var retained = Assert.Single(unchanged.ObjectiveMetrics, m => m.Id == typed.Id);
+        Assert.Equal((kind, request.MovementId, request.Value, "grade"), (retained.MetricType, retained.MovementId, retained.Value, retained.Unit));
+
         // The fixture's legacy typed ROM row initially lacks the name and prior value in JSON.
         using var edited = await client.PutAsJsonAsync($"{path}/{rom.Id}", new { Value = "44" });
         edited.EnsureSuccessStatusCode();
@@ -345,6 +360,40 @@ public sealed class RomMetricEndpointTests(PtDocApiFactory factory) : IClassFixt
         using var removal = await SaveDaily();
         removal.EnsureSuccessStatusCode();
         Assert.DoesNotContain((await ReadStoredNoteAsync(note.Id)).ObjectiveMetrics, m => m.MetricType == MetricType.JointMobility);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PutCannotDropJsonOnlyHistoryWithOrWithoutWorkspaceEnvelope(bool withEnvelope)
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var row = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, Name = "Original", Value = "archived" };
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { Metrics = [row, row] } };
+        var (_, note, _) = await SeedMeasuredNoteAsync(payload);
+        var original = withEnvelope ? note.ContentJson : JsonSerializer.Serialize(new { objective = payload.Objective });
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stored = await db.ClinicalNotes.Include(n => n.ObjectiveMetrics).SingleAsync(n => n.Id == note.Id);
+            stored.ContentJson = original;
+            db.ObjectiveMetrics.RemoveRange(stored.ObjectiveMetrics);
+            await db.SaveChangesAsync();
+        }
+
+        var path = $"/api/v1/notes/{note.Id}";
+        payload.Objective.Metrics.RemoveAt(0);
+        using var dropped = await client.PutAsJsonAsync(path, new UpdateNoteRequest { TotalMinutes = 15, ContentJson = JsonSerializer.Serialize(payload) });
+        Assert.Equal(HttpStatusCode.BadRequest, dropped.StatusCode);
+        Assert.Equal(original, (await ReadStoredNoteAsync(note.Id)).ContentJson);
+
+        using var metadata = await client.PutAsJsonAsync(path, new UpdateNoteRequest { TotalMinutes = 15 });
+        metadata.EnsureSuccessStatusCode();
+        var saved = await ReadStoredNoteAsync(note.Id);
+        Assert.Equal(15, saved.TotalTreatmentMinutes);
+        var result = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(saved.ContentJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(2, result.Objective.Metrics.Count);
+        Assert.All(result.Objective.Metrics, m => Assert.Equal((MetricType.Other, "Original", "archived", false), (m.MetricType, m.Name, m.Value, m.IsAuthoredOther)));
     }
 
     [Theory]

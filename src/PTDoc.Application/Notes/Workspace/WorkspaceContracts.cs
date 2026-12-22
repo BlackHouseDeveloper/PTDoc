@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PTDoc.Application.Compliance;
+using PTDoc.Application.DTOs;
 using PTDoc.Core.Models;
 using PTDoc.Application.Outcomes;
 using PTDoc.Application.ReferenceData;
@@ -324,6 +325,42 @@ public sealed class ObjectiveMetricInputV2
     // Old records omit this flag. Only an explicit Other observation carries it.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsAuthoredOther { get; set; }
+
+    public static ObjectiveMetricInputV2? FromDaily(ObjectiveMeasureEntryDto metric)
+    {
+        if (metric.MeasureType is not ((int)ObjectiveMeasureType.MMT or (int)ObjectiveMeasureType.JointMobility or (int)ObjectiveMeasureType.Other) &&
+            !metric.IsWithinNormalLimits && string.IsNullOrWhiteSpace(metric.Value) && metric.MotionMode is null && metric.MovementId is null)
+        {
+            return null;
+        }
+
+        return new ObjectiveMetricInputV2
+        {
+            IsAuthoredOther = metric.MeasureType == (int)ObjectiveMeasureType.Other && metric.AuthoredOtherFromWorkspace != false,
+            IsLegacyMmt = metric.IsLegacyMmt,
+            Name = metric.Specificity ?? string.Empty,
+            MovementId = metric.MovementId,
+            MotionMode = metric.MotionMode,
+            Side = metric.Side,
+            Unit = metric.Unit,
+            ReferenceDocumentPath = metric.ReferenceDocumentPath,
+            ReferenceVersion = metric.ReferenceVersion,
+
+            BodyPart = Enum.TryParse<BodyPart>(metric.BodyPart, ignoreCase: true, out var parsed) ? parsed : BodyPart.Other,
+            MetricType = metric.MeasureType switch
+            {
+                (int)ObjectiveMeasureType.MMT => MetricType.MMT,
+                (int)ObjectiveMeasureType.JointMobility => MetricType.JointMobility,
+                (int)ObjectiveMeasureType.ROM => MetricType.ROM,
+                (int)ObjectiveMeasureType.Girth => MetricType.Girth,
+                _ => MetricType.Other
+            },
+            Value = metric.Value,
+            IsWithinNormalLimits = metric.IsWithinNormalLimits,
+            PreviousValue = metric.BaselineValue,
+            NormValue = metric.Notes
+        };
+    }
 
     public static ObjectiveMetricInputV2 FromMetric(ObjectiveMetric metric) => new()
     {

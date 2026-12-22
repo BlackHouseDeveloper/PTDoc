@@ -2848,6 +2848,37 @@ public class SyncClientProtocolTests
     }
 
     [Fact]
+    public async Task ReceiveClientPushAsync_PreservesJsonOnlyDailyHistoryWithRepeatedRows()
+    {
+        using var context = CreateInMemoryContext();
+        var legacy = new { measureType = (int)ObjectiveMeasureType.MMT, specificity = "Original", value = "archived" };
+        var original = JsonSerializer.Serialize(new { objectiveMeasures = new[] { legacy, legacy } });
+        await SeedClinicalNoteAsync(context, original);
+        var note = await context.ClinicalNotes.SingleAsync();
+        var engine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        ClientSyncPushRequest Request(int copies) => new()
+        {
+            Items = [new()
+            {
+                EntityType = "ClinicalNote", ServerId = note.Id, OperationId = Guid.NewGuid(), Operation = "Update",
+                LastModifiedUtc = DateTime.UtcNow.AddMinutes(1),
+                DataJson = JsonSerializer.Serialize(new
+                {
+                    contentJson = JsonSerializer.Serialize(new { objectiveMeasures = Enumerable.Repeat(legacy, copies), assessmentComments = "Edited" })
+                })
+            }]
+        };
+
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(1))).ErrorCount);
+        Assert.Equal(original, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(2))).AcceptedCount);
+        var updated = (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
+        using var document = JsonDocument.Parse(updated);
+        Assert.Equal(2, document.RootElement.GetProperty("objectiveMeasures").GetArrayLength());
+        Assert.Equal("Edited", document.RootElement.GetProperty("assessmentComments").GetString());
+    }
+
+    [Fact]
     public async Task ReceiveClientPushAsync_SeparateGradesRejectsCrossKindReplayWithoutMutatingSnapshot()
     {
         using var context = CreateInMemoryContext();
@@ -2882,6 +2913,13 @@ public class SyncClientProtocolTests
             Assert.Equal((original.Value, original.PreviousValue, original.ReferenceDocumentPath, original.ReferenceVersion),
                 (copy.Value, copy.PreviousValue, copy.ReferenceDocumentPath, copy.ReferenceVersion));
         }
+        joint.MetricType = MetricType.Other;
+        joint.IsAuthoredOther = true;
+        joint.Unit = null;
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request())).ErrorCount);
+        joint.MetricType = MetricType.JointMobility;
+        joint.IsAuthoredOther = false;
+        joint.Unit = "grade";
         strength.Value = joint.Value;
         var invalidGrade = await engine.ReceiveClientPushAsync(Request());
         Assert.Equal(1, invalidGrade.ErrorCount);

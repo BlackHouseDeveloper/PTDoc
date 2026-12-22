@@ -1350,7 +1350,14 @@ public class DailyNoteServiceTests : IDisposable
             : JsonSerializer.Serialize(payload, json);
         await _db.SaveChangesAsync();
 
+        var original = note.ContentJson;
+        var archived = Assert.Single(request.Content.ObjectiveMeasures);
+        request.Content.ObjectiveMeasures.Clear();
+        Assert.False((await _service.SaveDraftAsync(request)).IsValid);
+        Assert.Equal(original, (await _db.ClinicalNotes.AsNoTracking().SingleAsync(n => n.Id == noteId)).ContentJson);
+
         // A Daily client echoes the original row without workspace-only metadata.
+        request.Content.ObjectiveMeasures.Add(archived);
         request.Content.ObjectiveMeasures.Add(new() { MeasureType = (int)ObjectiveMeasureType.Other, Value = "new" });
         var saved = await _service.SaveDraftAsync(request);
         Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
