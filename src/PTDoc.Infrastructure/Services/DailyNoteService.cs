@@ -764,6 +764,12 @@ public class DailyNoteService : IDailyNoteService
         var daily = string.IsNullOrWhiteSpace(normalizedContentJson)
             ? new DailyNoteContentDto()
             : JsonSerializer.Deserialize<DailyNoteContentDto>(normalizedContentJson, _json) ?? new DailyNoteContentDto();
+        if (daily.MeasurementSchemaVersion is null or 1)
+        {
+            foreach (var row in daily.ObjectiveMeasures ?? [])
+                if (row?.MeasureType == (int)ObjectiveMeasureType.MMT && !string.IsNullOrWhiteSpace(row.MovementId))
+                    row.IsLegacyMmt = true;
+        }
         if (stored is not null && daily.MeasurementSchemaVersion is null)
         {
             var legacy = ObjectiveMetricDimensions.ReadObjective(normalizedContentJson, out _)?.Metrics ?? [];

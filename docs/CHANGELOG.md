@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed - Plan 22 strength and joint mobility
 
+- Unversioned MMT observations with movement IDs stay read-only and unclassified in the workspace and Daily notes, even when their JSON and database copies match. Upgrading a note preserves the original values and keeps them out of previous strength grades.
 - Note updates and offline sync reject attempts to relabel a saved strength or joint assessment as Other by changing its unit or label. Older notes retain observations stored only in JSON, including repeated historical entries, during edits and conversion to the workspace format.
 - Note saves reject extra copies of unmarked historical Other measurements. Explicitly authored Other measurements remain editable. Workspace, Daily, note updates and offline sync preserve joint grades stored only in typed rows when replacing measurements.
 - A confirmed MMT grade now supplies the next note’s previous grade even when the same note contains an identical legacy observation. Two qualifying notes on the same date still leave the comparison blank.

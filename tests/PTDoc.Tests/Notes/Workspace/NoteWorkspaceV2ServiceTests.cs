@@ -2979,13 +2979,15 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         Assert.DoesNotContain(persisted, row => row.Value == "updated");
     }
 
-    [Fact]
-    public async Task PreviousStrengthRequiresAConfirmedV2GradeEvenWhenTheLegacyValueMatchesTheCatalog()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(null)]
+    public async Task PreviousStrengthRequiresAConfirmedV2GradeEvenWhenTheLegacyValueMatchesTheCatalog(int? version)
     {
         var patient = new Patient { FirstName = "Synthetic", LastName = "History", ClinicId = Guid.NewGuid() };
         var row = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
         row.Value = GradedObservations.Grades(MetricType.MMT)[3];
-        var objective = new WorkspaceObjectiveV2 { MeasurementSchemaVersion = 1, Metrics = [row] };
+        var objective = new WorkspaceObjectiveV2 { MeasurementSchemaVersion = version, Metrics = [row] };
         var prior = new ClinicalNote
         {
             PatientId = patient.Id,
@@ -3001,6 +3003,8 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
             Name = row.Name,
             Side = row.Side,
             Unit = row.Unit,
+            ReferenceDocumentPath = row.ReferenceDocumentPath,
+            ReferenceVersion = row.ReferenceVersion,
             Value = row.Value
         });
         objective.MeasurementSchemaVersion = 2;
@@ -3016,6 +3020,16 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         _context.AddRange(patient, prior, draft);
         await _context.SaveChangesAsync();
         var loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
+        Assert.Null(Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
+        var history = (await _service.LoadAsync(patient.Id, prior.Id))!.Payload;
+        Assert.True(Assert.Single(history.Objective.Metrics).IsLegacyMmt);
+        Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(prior.ContentJson, confirmedJson));
+        history.Objective.MeasurementSchemaVersion = 2;
+        var promoted = JsonSerializer.Serialize(history);
+        Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(prior.ContentJson, promoted));
+        prior.ContentJson = promoted;
+        await _context.SaveChangesAsync();
+        loaded = (await _service.LoadAsync(patient.Id, draft.Id))!;
         Assert.Null(Assert.Single(loaded.Payload.Objective.Metrics).PreviousValue);
         prior.ContentJson = confirmedJson;
         await _context.SaveChangesAsync();

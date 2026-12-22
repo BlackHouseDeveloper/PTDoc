@@ -118,8 +118,13 @@ public static class ObjectiveMetricDimensions
         var current = ReadObjective(incomingJson, out var invalidNewMeasurements);
         if (invalidNewMeasurements)
             return ["The objective measurement data could not be read. Supply a valid measurements list."];
-        var oldHasDimensions = invalidOldMeasurements || old?.MeasurementSchemaVersion is not null || old?.Metrics?.Any(m => m is not null && (m.MotionMode.HasValue || m.MovementId is not null)) == true;
-        var newHasDimensions = current?.Metrics?.Any(m => m is not null && (m.MotionMode.HasValue || m.MovementId is not null)) == true;
+        // An unversioned MMT ID can round-trip only as an exact historical copy
+        // in Validate below. Other dimensions still require a version marker.
+        static bool RequiresVersion(ObjectiveMetricInputV2 m) =>
+            m is not null && (m.MotionMode.HasValue ||
+                m.MovementId is not null && m is not { MetricType: MetricType.MMT, IsLegacyMmt: true });
+        var oldHasDimensions = invalidOldMeasurements || old?.MeasurementSchemaVersion is not null || old?.Metrics?.Any(RequiresVersion) == true;
+        var newHasDimensions = current?.Metrics?.Any(RequiresVersion) == true;
         var version = current?.MeasurementSchemaVersion;
         var needsGradingSchema = old?.MeasurementSchemaVersion == 2 ||
             (current?.Metrics ?? []).Concat(old?.Metrics ?? []).Any(m =>
@@ -177,8 +182,7 @@ public static class ObjectiveMetricDimensions
                 unmatched.RemoveAt(index);
                 continue;
             }
-            if (stored.MetricType == MetricType.MMT && !string.IsNullOrWhiteSpace(stored.MovementId))
-                stored.IsLegacyMmt = true;
+            stored.MarkLegacyMmt();
             result.Add(stored);
         }
         return result;
@@ -266,7 +270,14 @@ public static class ObjectiveMetricDimensions
                     var rows = measures.Deserialize<List<ObjectiveMeasureEntryDto?>>(JsonOptions)!
                         .OfType<ObjectiveMeasureEntryDto>().Select(ObjectiveMetricInputV2.FromDaily)
                         .OfType<ObjectiveMetricInputV2>().ToList();
-                    foreach (var row in rows) row.IsAuthoredOther = false;
+                    var dailyVersion = Property(root, "measurementSchemaVersion");
+                    var legacyScale = dailyVersion.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
+                        dailyVersion.ValueKind == JsonValueKind.Number && dailyVersion.TryGetInt32(out var value) && value == 1;
+                    foreach (var row in rows)
+                    {
+                        row.IsAuthoredOther = false;
+                        if (legacyScale) row.MarkLegacyMmt();
+                    }
                     invalidMeasurements = rows.Any(row => row.Value is null);
                     return new WorkspaceObjectiveV2 { Metrics = rows };
                 }

@@ -1408,31 +1408,64 @@ public class DailyNoteServiceTests : IDisposable
         static ObjectiveMeasureEntryDto Other(string value) => new() { MeasureType = (int)ObjectiveMeasureType.Other, Value = value };
     }
 
-    [Fact]
-    public async Task DailyReadAndPromotionKeepAnIdentifiedV1MmtUnclassified()
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    public async Task DailyReadAndPromotionKeepAnIdentifiedLegacyMmtUnclassified(int? version, bool rawDaily)
     {
         var patient = await CreatePatientAsync();
         var request = BuildRequest(patient.Id);
         var created = await _service.SaveDraftAsync(request);
         var note = await _db.ClinicalNotes.SingleAsync(n => n.Id == created.DailyNote!.NoteId);
-        var historical = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
-        historical.Value = "old scale";
-        historical.PreviousValue = "prior";
-        note.ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+        var grades = GradedObservations.Grades(MetricType.MMT);
+        var typed = new ObjectiveMetric
         {
-            NoteType = NoteType.Daily,
-            Objective = new() { MeasurementSchemaVersion = 1, Metrics = [historical] }
-        });
+            NoteId = note.Id,
+            BodyPart = BodyPart.Knee,
+            MetricType = MetricType.MMT,
+            MovementId = "knee:flexion",
+            Name = "Flexion",
+            Side = "Left",
+            Unit = "grade",
+            Value = version is null ? grades[3] : "old scale",
+            PreviousValue = version is null ? grades[2] : "prior",
+            ReferenceVersion = "archived"
+        };
+        _db.ObjectiveMetrics.Add(typed);
+        note.ContentJson = rawDaily
+            ? JsonSerializer.Serialize(new DailyNoteContentDto
+            {
+                ObjectiveMeasures = [new()
+                {
+                    MeasureType = (int)ObjectiveMeasureType.MMT, BodyPart = "Knee", Specificity = typed.Name,
+                    MovementId = typed.MovementId, Side = typed.Side, Unit = typed.Unit, Value = typed.Value,
+                    BaselineValue = typed.PreviousValue, ReferenceVersion = typed.ReferenceVersion
+                }]
+            })
+            : JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+            {
+                NoteType = NoteType.Daily,
+                Objective = new() { MeasurementSchemaVersion = version, Metrics = [ObjectiveMetricInputV2.FromMetric(typed)] }
+            });
         await _db.SaveChangesAsync();
         var read = (await _service.GetByIdAsync(note.Id))!;
         Assert.True(Assert.Single(read.Content.ObjectiveMeasures).IsLegacyMmt);
         request.Content.MeasurementSchemaVersion = 2;
         request.Content.ObjectiveMeasures = read.Content.ObjectiveMeasures;
+        request.Content.ObjectiveMeasures[0].IsLegacyMmt = false;
+        Assert.False((await _service.SaveDraftAsync(request)).IsValid);
+        request.Content.ObjectiveMeasures[0].IsLegacyMmt = true;
         var saved = await _service.SaveDraftAsync(request);
         Assert.True(saved.IsValid, string.Join("; ", saved.Errors));
-        var reloaded = Assert.Single((await _service.GetByIdAsync(note.Id))!.Content.ObjectiveMeasures);
+        Assert.Empty(ObjectiveMetricDimensions.RecordedStrengthGrades(note.ContentJson));
+        _db.ChangeTracker.Clear();
+        var content = (await _service.GetByIdAsync(note.Id))!.Content;
+        Assert.Equal(2, content.MeasurementSchemaVersion);
+        var reloaded = Assert.Single(content.ObjectiveMeasures);
         Assert.True(reloaded.IsLegacyMmt);
-        Assert.Equal(("old scale", "prior", "knee:flexion"), (reloaded.Value, reloaded.BaselineValue, reloaded.MovementId));
+        Assert.Equal((typed.Value, typed.PreviousValue, typed.MovementId, typed.ReferenceVersion),
+            (reloaded.Value, reloaded.BaselineValue, reloaded.MovementId, reloaded.ReferenceVersion));
         request.Content.ObjectiveMeasures[0].Value = "changed";
         Assert.False((await _service.SaveDraftAsync(request)).IsValid);
     }

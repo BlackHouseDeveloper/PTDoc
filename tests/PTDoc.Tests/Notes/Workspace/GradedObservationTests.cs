@@ -84,19 +84,22 @@ public sealed class GradedObservationTests
         Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(stored, JsonSerializer.Serialize(payload)));
     }
 
-    [Fact]
-    public void IdentifiedV1MmtStaysUnclassifiedThroughEditsAndPromotionAndCannotBeForged()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(null)]
+    public void IdentifiedLegacyMmtStaysUnclassifiedThroughEditsAndPromotionAndCannotBeForged(int? version)
     {
         var old = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:flexion", "Flexion", "Left");
         old.Value = GradedObservations.Grades(MetricType.JointMobility)[2];
         old.PreviousValue = "original free text";
-        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = 1, Metrics = [old] } };
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = version, Metrics = [old] } };
         var saved = JsonSerializer.Serialize(payload);
         Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, saved));
         Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(null, saved));
         var mapper = new NoteWorkspacePayloadMapper(new IntakeReferenceDataCatalogService(), new OutcomeMeasureRegistry());
         var ui = mapper.MapToUiPayload(payload);
         Assert.True(Assert.Single(ui.Objective.Metrics).IsLegacyMmt);
+        Assert.True(ui.Objective.Metrics[0].IsHistorical);
         var echo = mapper.MapToV2Payload(ui, NoteType.Evaluation);
         Assert.Equal(1, echo.Objective.MeasurementSchemaVersion);
         Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, JsonSerializer.Serialize(echo)));
@@ -106,6 +109,7 @@ public sealed class GradedObservationTests
         Assert.Equal(2, upgraded.Objective.MeasurementSchemaVersion);
         var promoted = JsonSerializer.Serialize(upgraded);
         Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(saved, promoted));
+        Assert.Empty(ObjectiveMetricDimensions.RecordedStrengthGrades(promoted));
         Assert.Empty(ObjectiveMetricDimensions.ValidateJsonRevision(promoted, promoted));
         Assert.NotEmpty(ObjectiveMetricDimensions.ValidateJsonRevision(null, promoted));
         var legacy = Assert.Single(upgraded.Objective.Metrics, m => m.MetricType == MetricType.MMT);
@@ -264,7 +268,7 @@ public sealed class GradedObservationTests
         var authored = new ObjectiveMetricInputV2 { MetricType = MetricType.Other, IsAuthoredOther = true, Name = "Timed task", Value = "20" };
         var direct = GradedObservations.New(BodyPart.Knee, MetricType.MMT, "knee:extension", null, "Left");
         direct.Value = mmt.Value;
-        var payload = new NoteWorkspaceV2Payload { Objective = new() { Metrics = [mmt, joint, legacy, authored, direct] } };
+        var payload = new NoteWorkspaceV2Payload { Objective = new() { MeasurementSchemaVersion = 2, Metrics = [mmt, joint, legacy, authored, direct] } };
         var mapper = new NoteWorkspacePayloadMapper(new IntakeReferenceDataCatalogService(), new OutcomeMeasureRegistry());
         var back = mapper.MapToV2Payload(mapper.MapToUiPayload(payload), NoteType.Evaluation);
         Assert.Equal(2, back.Objective.MeasurementSchemaVersion); Assert.Equal(5, back.Objective.Metrics.Count);

@@ -2847,11 +2847,13 @@ public class SyncClientProtocolTests
         Assert.Equal((typed.Value, typed.PreviousValue, typed.MovementId, typed.Side), (saved.Value, saved.PreviousValue, saved.MovementId, saved.Side));
     }
 
-    [Fact]
-    public async Task ReceiveClientPushAsync_PreservesJsonOnlyDailyHistoryWithRepeatedRows()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("knee:flexion")]
+    public async Task ReceiveClientPushAsync_PreservesJsonOnlyDailyHistoryWithRepeatedRows(string? movementId)
     {
         using var context = CreateInMemoryContext();
-        var legacy = new { measureType = (int)ObjectiveMeasureType.MMT, specificity = "Original", value = "archived" };
+        var legacy = new { measureType = (int)ObjectiveMeasureType.MMT, movementId, specificity = "Original", value = "archived" };
         var original = JsonSerializer.Serialize(new { objectiveMeasures = new[] { legacy, legacy } });
         await SeedClinicalNoteAsync(context, original);
         var note = await context.ClinicalNotes.SingleAsync();
@@ -2870,6 +2872,7 @@ public class SyncClientProtocolTests
         };
 
         Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(1))).ErrorCount);
+        Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(3))).ErrorCount);
         Assert.Equal(original, (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson);
         Assert.Equal(1, (await engine.ReceiveClientPushAsync(Request(2))).AcceptedCount);
         var updated = (await context.ClinicalNotes.AsNoTracking().SingleAsync()).ContentJson;
