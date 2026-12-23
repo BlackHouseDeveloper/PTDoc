@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using PTDoc.Application.Appointments;
 using PTDoc.Application.Compliance;
 using PTDoc.Application.Intake;
 using PTDoc.Application.Identity;
@@ -104,9 +105,16 @@ public sealed class NoteWorkspaceV2Service(
             }
             if (note.NoteType == NoteType.ProgressNote)
             {
-                var setbackDetails = payload.ProgressQuestionnaire?.SetbackDetails;
-                payload.ProgressQuestionnaire = answers.Progress!;
-                payload.ProgressQuestionnaire.SetbackDetails = setbackDetails;
+                var destination = payload.ProgressQuestionnaire;
+                var reviewed = answers.Progress!;
+                reviewed.Activities = ProgressActivityTracking.MergeReviewed(payload, note.Id, reviewed);
+                reviewed.SetbackDetails = destination?.SetbackDetails;
+                reviewed.PercentImproved ??= destination?.PercentImproved;
+                payload.ProgressQuestionnaire = reviewed;
+                // Check the catalog and history before displaying a replacement.
+                var conflicts = await ProgressActivityWriteValidator.PrepareAsync(db, workspaceCatalogs,
+                    payload, note, patientId, noteId, cancellationToken);
+                if (conflicts.Count > 0) throw new ProgressIntakeConflictException();
                 payload.ProgressQuestionnaire.CurrentPainLevel = answers.CurrentPain ?? 0;
                 payload.ProgressQuestionnaire.BestPainLevel = answers.BestPain ?? 0;
                 payload.ProgressQuestionnaire.WorstPainLevel = answers.WorstPain ?? 0;
@@ -236,6 +244,11 @@ public sealed class NoteWorkspaceV2Service(
                 .FirstOrDefaultAsync(n => n.Id == request.NoteId.Value, cancellationToken)
             : null;
 
+        if (identityContext.GetCurrentUserRole() == Roles.PTA &&
+            (request.NoteType != NoteType.Daily || request.IsReEvaluation ||
+             note is not null && note.NoteType != NoteType.Daily))
+            throw new UnauthorizedAccessException("PTAs can only author Daily notes.");
+
         if (note is not null && note.PatientId != request.PatientId)
         {
             throw new InvalidOperationException("The requested note does not belong to the supplied patient.");
@@ -264,18 +277,22 @@ public sealed class NoteWorkspaceV2Service(
             await IntakeEncounterRules.ValidateNoteTypeChangeAsync(db, note, request.NoteType,
                 request.IsReEvaluation, request.Payload?.DryNeedling is not null, cancellationToken);
 
-        if (request.AppointmentId.HasValue)
-        {
-            var appointmentBelongsToPatient = await db.Appointments
-                .AnyAsync(appointment =>
-                    appointment.Id == request.AppointmentId.Value &&
-                    appointment.PatientId == request.PatientId,
-                    cancellationToken);
+        var intentChanged = note is null || note.NoteType != request.NoteType || note.IsReEvaluation != request.IsReEvaluation;
+        if (intentChanged && request.IsReEvaluation && request.NoteType != NoteType.Evaluation)
+            throw new InvalidOperationException("A Re-evaluation requires an Evaluation note.");
 
-            if (!appointmentBelongsToPatient)
-            {
+        if ((request.AppointmentId ?? note?.AppointmentId) is { } appointmentId &&
+            (intentChanged || note?.AppointmentId != appointmentId))
+        {
+            var appointment = await db.Appointments.AsNoTracking().FirstOrDefaultAsync(a =>
+                a.Id == appointmentId && a.PatientId == request.PatientId && a.ClinicId == patient.ClinicId, cancellationToken);
+            if (appointment is null)
                 throw new InvalidOperationException("The requested appointment does not belong to the supplied patient.");
-            }
+
+            // Previously linked notes keep their recorded type. Validate new links
+            // and intent changes against the appointment, never the query alone.
+            if (!AppointmentTypeCatalog.MatchesReEvaluationIntent(appointment.AppointmentType, request.NoteType, request.IsReEvaluation))
+                throw new InvalidOperationException("The note type does not match the appointment. Open the visit again from Appointments.");
         }
 
         var currentUserId = identityContext.GetCurrentUserId();
@@ -292,7 +309,9 @@ public sealed class NoteWorkspaceV2Service(
 
         Guid? standaloneSeedIntakeId = null;
         IntakeForm? standaloneSource = null;
-        if (note is null && request.NoteType == NoteType.Evaluation && payload.DryNeedling is null && payload.IntakeOutcomes is not null)
+        var isAppointmentReEvaluation = request.IsReEvaluation && request.AppointmentId.HasValue;
+        if (note is null && request.NoteType == NoteType.Evaluation && !isAppointmentReEvaluation &&
+            payload.DryNeedling is null && payload.IntakeOutcomes is not null)
         {
             // Capture the concurrency token BEFORE checking whether this source is still available.
             // Advancing it with the note insert makes competing first saves conflict atomically.

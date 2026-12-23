@@ -76,8 +76,15 @@ public static class NoteWorkspaceV2Endpoints
     private static async Task<IResult> GetEncounterEvaluationSeed(
         Guid patientId, Guid noteId, INoteWorkspaceV2Service service, CancellationToken cancellationToken)
     {
-        var seed = await service.GetEncounterEvaluationSeedAsync(patientId, noteId, cancellationToken);
-        return seed is null ? Results.NotFound() : Results.Ok(seed);
+        try
+        {
+            var seed = await service.GetEncounterEvaluationSeedAsync(patientId, noteId, cancellationToken);
+            return seed is null ? Results.NotFound() : Results.Ok(seed);
+        }
+        catch (ProgressIntakeConflictException ex)
+        {
+            return Results.Conflict(new { error = ex.Message });
+        }
     }
 
     private static async Task<IResult> GetEvaluationSeed(

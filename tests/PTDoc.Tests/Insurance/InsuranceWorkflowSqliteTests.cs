@@ -52,6 +52,13 @@ public sealed class InsuranceWorkflowSqliteTests
         db.ChangeTracker.Clear();
         var saved = Assert.Single(await service.ListAsync(patient.Id, default));
         Assert.Equal("NEW-REF", Assert.Single(saved.Authorizations).ReferenceNumber);
+        Assert.Empty(saved.ArchivedAuthorizations);
+        var history = Assert.Single(await service.ListAsync(patient.Id, true, default));
+        Assert.Equal("NEW-REF", Assert.Single(history.Authorizations).ReferenceNumber);
+        var archivedChild = Assert.Single(history.ArchivedAuthorizations);
+        Assert.Equal(child.Id, archivedChild.Id);
+        Assert.Equal("AUTH-1", archivedChild.ReferenceNumber);
+        Assert.Equal(3, archivedChild.UsedUnits);
         var archived = await db.PatientInsuranceAuthorizations.SingleAsync(a => a.Id == child.Id);
         Assert.True(archived.IsArchived);
         Assert.Equal("AUTH-1", archived.ReferenceNumber);

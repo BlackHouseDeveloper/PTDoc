@@ -31,7 +31,16 @@ public sealed class InsurancePolicyService(
         }
         var rows = await query
             .OrderBy(p => p.CoveragePriority).ThenByDescending(p => p.EffectiveStartDate).ToListAsync(cancellationToken);
-        return rows.Select(Map).ToList();
+        return rows.Select(policy =>
+        {
+            var result = Map(policy);
+            if (includeArchived)
+            {
+                result.ArchivedAuthorizations = policy.Authorizations.Where(a => a.IsArchived)
+                    .OrderByDescending(a => a.LastModifiedUtc).Select(Map).ToList();
+            }
+            return result;
+        }).ToList();
     }
 
     public async Task<InsurancePolicyDto> UpsertPolicyAsync(Guid patientId, Guid? policyId, UpsertInsurancePolicyRequest request, CancellationToken cancellationToken)

@@ -412,6 +412,55 @@ public sealed class IntakeWizardPageTests : TestContext
         return draft;
     }
 
+    [Fact]
+    public async Task ProgressSave_QueuedAnswerUsesAcknowledgedVersionWithoutLosingNewerEdit()
+    {
+        var draft = EncounterDraft(Guid.NewGuid());
+        draft.CurrentStep = (int)IntakeStep.Demographics;
+        draft.QuestionnaireDefinitionId = IntakeQuestionnaireDefinitions.ProgressV1;
+        draft.VisitQuestionnaire = new() { Progress = new() { Activities = new() } };
+        var form = PatientOutcomeRelease.Catalog.Single(c => c.Definition.InstrumentId == "lefs");
+        draft.PatientOutcomes = new()
+        {
+            Choices = [form], Responses = [new("lefs", form.Definition.Version, [])]
+        };
+        var service = ConfigureEncounterDrafts(draft);
+        var firstSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saves = new List<IntakeResponseDraft>();
+        var acknowledged = draft.LastModifiedUtc!.Value.AddSeconds(1);
+        service.Setup(s => s.SaveDraftAsync(It.IsAny<IntakeResponseDraft>(), It.IsAny<CancellationToken>()))
+            .Returns<IntakeResponseDraft, CancellationToken>(async (request, _) =>
+            {
+                saves.Add(request);
+                if (saves.Count == 1)
+                {
+                    await firstSave.Task;
+                    request.LastModifiedUtc = acknowledged;
+                }
+            });
+        Services.AddSingleton(new Mock<INoteWorkspaceService>(MockBehavior.Strict).Object);
+        Services.GetRequiredService<NavigationManager>().NavigateTo($"/intake/{draft.PatientId}?noteId={draft.EncounterNoteId}");
+        var cut = RenderPage(draft.PatientId);
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid='intake-save-partial']")));
+        var fields = cut.FindComponent<PatientOutcomeFields>();
+        var edits = fields.Instance.OnEdit;
+        Task Edit(int index) => fields.InvokeAsync(() => edits.InvokeAsync(new PatientOutcomeEdit(
+            "lefs", form.Definition.Version, Answer: new(form.Definition.Items[index].Id, OutcomeAnswerState.Answered, "2"))));
+        await Edit(0);
+        var pending = cut.Find("[data-testid='intake-save-partial']").ClickAsync(new());
+        cut.WaitForAssertion(() => Assert.Single(saves));
+        await Edit(1);
+        firstSave.SetResult();
+        await pending;
+
+        Assert.Equal(2, saves.Count);
+        Assert.Equal(acknowledged, saves[1].LastModifiedUtc);
+        Assert.Single(saves[0].PatientOutcomes!.Responses.Single().Answers);
+        Assert.Equal(2, saves[1].PatientOutcomes!.Responses.Single().Answers.Length);
+        Assert.Equal(2, GetWizardState(cut).PatientOutcomes!.Responses.Single().Answers.Length);
+        Assert.False(GetWizardState(cut).IsDirty);
+    }
+
     [Theory]
     [InlineData(NoteType.Daily, "daily-subjective-section")]
     [InlineData(NoteType.ProgressNote, "progress-subjective-section")]

@@ -37,6 +37,45 @@ public sealed class IntakeVisitQuestionnaireTests
     }
 
     [Fact]
+    public void ProgressIntake_SeparatesCurrentAdditionsFromEarlierHistoryAndRecordedLimitations()
+    {
+        var noteId = Guid.NewGuid();
+        var priorNoteId = Guid.NewGuid();
+        var walking = ProgressActivityTracking.RecordedActivity(BodyPart.Knee, "Walking", "Function", priorNoteId);
+        var reaching = ProgressActivityTracking.RecordedActivity(BodyPart.Shoulder, "Reaching", "Function", priorNoteId);
+        var stairs = new ProgressActivityReference("stairs", BodyPart.Knee, "Stairs", "Function", "v1", noteId);
+        var note = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.ProgressNote,
+            ProgressQuestionnaire = new()
+            {
+                Activities = new() { Baseline = [walking], NewlyDifficult = [reaching, stairs] }
+            },
+            Subjective = new()
+            {
+                FunctionalLimitations = [new() { BodyPart = BodyPart.Knee, Description = "Standing", Category = "Function" }]
+            }
+        };
+        var original = JsonSerializer.Serialize(note);
+        var issued = ProgressActivityTracking.ForCurrentVisit(note, noteId);
+        var standing = ProgressActivityTracking.RecordedActivity(BodyPart.Knee, "Standing", "Function", noteId);
+        Assert.Equal(new[] { walking, reaching, standing }, issued.Baseline);
+        Assert.Empty(issued.NewlyDifficult);
+        Assert.Contains(stairs, ProgressActivityTracking.BaselineFrom(note, noteId).Baseline);
+
+        issued.ImprovedIds.Add(walking.Id);
+        var reviewed = new WorkspaceProgressNoteQuestionnaireV2 { Activities = issued };
+        var merged = ProgressActivityTracking.MergeReviewed(note, noteId, reviewed);
+        Assert.Equal(walking, Assert.Single(merged.Baseline));
+        Assert.Equal(walking.Id, Assert.Single(merged.ImprovedIds));
+        Assert.Equal(new[] { reaching, stairs }, merged.NewlyDifficult);
+
+        issued.Baseline[2] = standing with { SourceNoteId = priorNoteId };
+        Assert.Throws<ProgressIntakeConflictException>(() => ProgressActivityTracking.MergeReviewed(note, noteId, reviewed));
+        Assert.Equal(original, JsonSerializer.Serialize(note));
+    }
+
+    [Fact]
     public void VisitWrites_RejectChangedBaselineAndForgedCatalogOptions()
     {
         var baseline = ProgressActivityTracking.RecordedActivity(BodyPart.Knee, "Walking", "Function");

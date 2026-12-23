@@ -177,6 +177,24 @@ jobs:
           "https://ptdoc.bhdevsites.com/_blazor/negotiate?negotiateVersion=1" \
           | jq -e '.availableTransports | any(.transport == "WebSockets")' >/dev/null
 
+    - name: Verify authenticated Web release identity
+      env:
+        PTDOC_BETA_SEED_PIN: ${{ secrets.PTDOC_BETA_SEED_PIN }}
+      run: |
+        set -euo pipefail
+        cookies="$(mktemp)"
+        trap 'rm -f "$cookies"' EXIT
+        printf '%s' "$PTDOC_BETA_SEED_PIN" | curl --fail --silent --show-error \
+          --connect-timeout 10 --max-time 30 --cookie-jar "$cookies" --output /dev/null \
+          --data 'username=january.beta' --data-urlencode 'pin@-' \
+          'https://ptdoc.bhdevsites.com/auth/login'
+        runtime="$(curl --fail --silent --show-error --cookie "$cookies" --max-time 30 \
+          'https://ptdoc.bhdevsites.com/diagnostics/runtime')"
+        jq -e '.environmentName == "Beta" and .release.sourceSha == env.PTDOC_SOURCE_SHA
+          and .release.releaseId == env.PTDOC_RELEASE_ID' <<< "$runtime" >/dev/null
+        printf 'Web Beta verified | %s | %s | Admin runtime, health, CSS and WebSockets passed\n' \
+          "$PTDOC_RELEASE_ID" "$PTDOC_SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
   deploy-api:
     name: Deploy API App Service
     needs: build-test-publish
@@ -248,13 +266,16 @@ jobs:
           "https://api-ptdoc.bhdevsites.com/health/live"
         curl --fail --silent --show-error --retry 6 --retry-delay 5 \
           "https://api-ptdoc.bhdevsites.com/health/ready"
+        declare -A expected_roles=([january.beta]=Admin [dani.beta]=PT [pta.beta]=PTA [patient.beta]=Patient)
         for username in january.beta dani.beta pta.beta patient.beta; do
           login_response="$(curl --fail --silent --show-error \
             --retry 6 --retry-delay 5 --connect-timeout 10 --max-time 30 \
             --header 'Content-Type: application/json' \
             --data "{\"username\":\"${username}\",\"pin\":\"${PTDOC_BETA_SEED_PIN}\"}" \
             'https://api-ptdoc.bhdevsites.com/api/v1/auth/pin-login')"
-          echo "Seeded beta login smoke passed for ${username}."
+          jq -e --arg role "${expected_roles[$username]}" \
+            '.status == "Success" and .role == $role and (.token | type == "string" and length > 0)' \
+            <<< "$login_response" >/dev/null
           if [ "$username" = "january.beta" ]; then
             admin_token="$(jq -er '.token' <<< "$login_response")"
           fi
@@ -262,5 +283,8 @@ jobs:
         runtime="$(curl --fail --silent --show-error --retry 6 --retry-delay 5 \
           --header "Authorization: Bearer ${admin_token}" \
           'https://api-ptdoc.bhdevsites.com/diagnostics/runtime')"
+        test "$(jq -r '.environmentName' <<< "$runtime")" = "Beta"
         test "$(jq -r '.release.sourceSha' <<< "$runtime")" = "$PTDOC_SOURCE_SHA"
         test "$(jq -r '.release.releaseId' <<< "$runtime")" = "$PTDOC_RELEASE_ID"
+        printf 'API Beta verified | %s | %s | Admin runtime, health and four seeded roles passed\n' \
+          "$PTDOC_RELEASE_ID" "$PTDOC_SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"

@@ -3,14 +3,85 @@ import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { prepareLiveSessions } from './live-sessions.mjs';
 import {
   allocateUniqueLoopbackPorts,
   createDisposableDatabase,
+  liveRunOptions,
   removeDisposableDirectory,
   sanitizeLog,
   startProcess,
-  stopProcess
+  stopProcess,
+  writeEvidenceIndex
 } from './live-harness.mjs';
+
+const localOrigin = 'http://127.0.0.1:5145';
+const localFixtures = {
+  PTDOC_UI_QA_ADMIN_USERNAME: 'example-admin',
+  PTDOC_UI_QA_PT_USERNAME: 'example-pt',
+  PTDOC_UI_QA_PIN: 'fixture-only'
+};
+
+test('local sessions use distinct Web and API sign-ins for PT and both Admin editors', async () => {
+  let requests = 0;
+  const sessions = await prepareLiveSessions(localOrigin, localFixtures, async (url, options) => {
+    requests++;
+    assert.equal(url.origin, localOrigin);
+    assert.equal(options.redirect, 'manual');
+    if (url.pathname === '/auth/login') {
+      return new Response(null, { status: 302, headers: {
+        location: '/', 'set-cookie': `session=test-${requests}=; HttpOnly; Path=/`
+      } });
+    }
+    assert.equal(url.pathname, '/api/v1/auth/pin-login');
+    const role = JSON.parse(options.body).username === 'example-pt' ? 'PT' : 'Admin';
+    return Response.json({ status: 'Success', role, token: `test-${requests}` });
+  });
+  assert.equal(requests, 6);
+  assert.equal(sessions.pt.cookies[0].value, 'test-1=');
+  assert.equal(sessions.pt.cookies[0].httpOnly, true);
+  assert.notDeepEqual(sessions.admin.cookies, sessions.secondAdmin.cookies);
+  assert.notEqual(sessions.admin.token, sessions.secondAdmin.token);
+  assert.ok(!JSON.stringify(sessions).includes(localFixtures.PTDOC_UI_QA_PIN));
+});
+
+test('session setup rejects nonlocal hosts, throttling, incomplete sign-ins and role mismatches', async () => {
+  await assert.rejects(prepareLiveSessions('https://example.test', localFixtures, () => assert.fail()), /loopback/);
+  const rejected = async () => new Response(null, { status: 302, headers: { location: '/login?auth_rate_limited=1' } });
+  await assert.rejects(prepareLiveSessions(localOrigin, localFixtures, rejected), /rate limited/);
+  for (const body of [{ status: 'RequiresPinChange' }, { status: 'Success', role: 'Admin', token: 'wrong-role' }]) {
+    await assert.rejects(prepareLiveSessions(localOrigin, localFixtures, async url =>
+      url.pathname === '/auth/login'
+        ? new Response(null, { status: 302, headers: { location: '/', 'set-cookie': 'session=test' } })
+        : Response.json(body)), /expected role/);
+  }
+});
+
+test('local hosts use the existing Debug build unless Release is requested', () => {
+  const options = liveRunOptions(['--headed']);
+  assert.equal(options.buildConfiguration, 'Debug');
+  assert.deepEqual(options.hostArgs, ['run', '--no-build', '--configuration', 'Debug']);
+  assert.equal(options.sessionBoundary, false);
+  assert.deepEqual(options.playwrightArgs, ['--headed']);
+});
+
+test('the Release switch selects prebuilt hosts and preserves Playwright arguments', () => {
+  const options = liveRunOptions(['--release', '--session-boundary', '--grep', 'rapid answers', '--headed']);
+  assert.equal(options.buildConfiguration, 'Release');
+  assert.deepEqual(options.hostArgs, ['run', '--no-build', '--configuration', 'Release']);
+  assert.equal(options.sessionBoundary, true);
+  assert.deepEqual(options.playwrightArgs, ['--grep', 'rapid answers', '--headed']);
+});
+
+test('the evidence index reports a failed run even if no checklist entries were recorded', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ptdoc-live-index-test-'));
+  t.after(() => removeDisposableDirectory(root));
+  await writeEvidenceIndex(root, 'failed-chart-run', 1);
+  const index = await readFile(path.join(root, 'EVIDENCE_INDEX.md'), 'utf8');
+  assert.match(index, /Playwright failed \(exit 1\)/);
+  assert.match(index, /playwright\.log/);
+  assert.match(index, /No checklist entries/);
+});
 
 test('loopback port allocation returns unique candidates', async () => {
   const ports = await allocateUniqueLoopbackPorts(3);

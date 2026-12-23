@@ -1153,6 +1153,36 @@ public sealed class NoteWorkspacePageTests : TestContext
     }
 
     [Fact]
+    public void ReEvaluationAppointment_SavesAsEvaluationWithoutStandaloneIntakePrefill()
+    {
+        var patientId = Guid.NewGuid();
+        var appointmentId = Guid.NewGuid();
+        var patients = new Mock<IPatientService>(MockBehavior.Strict);
+        patients.Setup(p => p.GetByIdAsync(patientId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PatientResponse { Id = patientId, FirstName = "Synthetic", LastName = "Return" });
+        var notes = new Mock<INoteWorkspaceService>(MockBehavior.Strict);
+        notes.Setup(s => s.SaveDraftAsync(It.IsAny<NoteWorkspaceDraft>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NoteWorkspaceSaveResult { Success = true, NoteId = Guid.NewGuid(), Status = NoteStatus.Draft });
+        Services.AddAuthorizationCore();
+        Services.AddSingleton<AuthenticationStateProvider>(new TestAuthenticationStateProvider(Roles.PT));
+        Services.AddSingleton(patients.Object);
+        Services.AddSingleton(notes.Object);
+        Services.AddSingleton(Mock.Of<IAiClinicalGenerationService>());
+        Services.AddSingleton(new DraftAutosaveService());
+        Services.GetRequiredService<NavigationManager>().NavigateTo(
+            $"/patient/{patientId}/new-note?noteType=Evaluation%20Note&appointmentId={appointmentId:D}&isReEvaluation=true");
+
+        var cut = RenderComponent<global::PTDoc.UI.Pages.Patient.NoteWorkspacePage>(p =>
+            p.Add(c => c.PatientId, patientId.ToString()));
+        cut.WaitForAssertion(() => Assert.Contains("Re-evaluation", cut.Markup));
+        cut.Find("[data-testid='footer-save']").Click();
+        cut.WaitForAssertion(() => notes.Verify(s => s.SaveDraftAsync(It.Is<NoteWorkspaceDraft>(d =>
+            d.IsReEvaluation && d.AppointmentId == appointmentId && d.WorkspaceNoteType == "Evaluation Note"),
+            It.IsAny<CancellationToken>()), Times.Once));
+        notes.Verify(s => s.GetEvaluationSeedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public void AppointmentDailyFallback_WithoutCarryForward_UsesEvaluationSeedAndPreservesAppointmentContext()
     {
         var patientId = Guid.NewGuid();

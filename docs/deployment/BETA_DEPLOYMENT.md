@@ -194,7 +194,9 @@ az role assignment create \
   --scope "/subscriptions/<AZURE_SUBSCRIPTION_ID>/resourceGroups/PTDoc-prod"
 ```
 
-After confirming the Azure values, store the client, tenant, and subscription IDs as secrets on the GitHub `beta` environment, wait for Azure RBAC propagation, and rerun `Deploy Beta`. `No subscriptions found` from `azure/login` means the configured identity cannot see the configured subscription: recheck the three IDs and the role assignment. Do not set `allow-no-subscriptions: true`; every subsequent configuration-validation and deployment command requires subscription-backed Azure Resource Manager access. `PTDOC_BETA_SEED_PIN` is masked by GitHub and is used only for the post-API-deploy seeded-role login smoke check.
+After confirming the Azure values, store the client, tenant, and subscription IDs as secrets on the GitHub `beta` environment, wait for Azure RBAC propagation, and rerun `Deploy Beta`. `No subscriptions found` from `azure/login` means the configured identity cannot see the configured subscription: recheck the three IDs and the role assignment. Do not set `allow-no-subscriptions: true`; every subsequent configuration-validation and deployment command requires subscription-backed Azure Resource Manager access.
+
+`PTDOC_BETA_SEED_PIN` is masked by GitHub and is used only by the API role check and the authenticated Web release check. The Web step uses a temporary Admin cookie jar, deletes it on exit and does not follow redirects from the diagnostics endpoint. Both job summaries must show the same dispatched SHA and release ID for Beta. Keep only those summaries and the run reference as release evidence. A challenge, redirect, failed role check, missing summary or mismatch leaves verification open.
 
 Deployment order and recovery contract:
 
@@ -202,7 +204,7 @@ Deployment order and recovery contract:
 2. Validate the live API App Service settings, then deploy the API artifact directly.
 3. Verify API `/health/live`, `/health/ready`, all four seeded-role logins, and authenticated `/diagnostics/runtime` source/release parity. Do not deploy Web after an API failure or metadata mismatch.
 4. Validate the live Web App Service settings, then deploy the Web artifact directly.
-5. Verify Web `/health/live`, `/health/ready`, static assets, and SignalR WebSocket negotiation.
+5. Verify Web `/health/live`, `/health/ready`, static assets, SignalR WebSocket negotiation and authenticated Web `/diagnostics/runtime`. Match the Beta environment, SHA and release ID in both job summaries before testing.
 
 Direct deployment keeps the existing Basic plans and avoids the cost of upgrading solely for slots, but it can briefly restart the live Beta apps and has no automatic swap rollback. If post-deployment validation fails, correct the configuration or deploy a known-good repository ref again; keep database migrations backward-compatible with the version selected for recovery.
 
@@ -225,7 +227,7 @@ dotnet publish src/PTDoc.Api/PTDoc.Api.csproj -c Release -o ./publish/api
 - Confirm `http://api-ptdoc.bhdevsites.com/health` redirects to HTTPS.
 - Confirm frontend API calls use `https://api-ptdoc.bhdevsites.com`.
 - Confirm the API App Service is still single-instance before relying on startup seeding.
-- Confirm authenticated API `/diagnostics/runtime` reports the repository SHA and release ID shown by the `Deploy Beta` run.
+- Confirm the authenticated Web and API `/diagnostics/runtime` results both report Beta, the repository SHA and the release ID shown by the `Deploy Beta` run.
 - Confirm `Database__AutoMigrate=false`, `BetaAccess__AllowStartupSeed=true`, `BetaAccess__SeedLockTimeoutSeconds=15`, and `BetaAccess__SeedPin` are configured on the live Beta API App Service.
 - Confirm AI generation remains disabled unless a beta pass explicitly needs it, and if enabled, confirm `Ai__RateLimits__PermitLimit=10` and `Ai__RateLimits__WindowMinutes=60`. The legacy key `Ai__RateLimits__RequestsPerHour` is still accepted for existing environments, but new settings should use `PermitLimit`.
 - Confirm `https://api-ptdoc.bhdevsites.com/health/ready` is healthy before validating seeded access.

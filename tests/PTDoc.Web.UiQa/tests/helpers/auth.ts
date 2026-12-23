@@ -41,7 +41,18 @@ export async function authenticateAs(page: Page, username: string, pin: string) 
     throw new Error(`Login failed with HTTP ${loginResponse.status()}. Verify PTDOC_UI_QA_USERNAME/PTDOC_UI_QA_PIN and that API/Web are using the same seeded database.`);
   }
 
+  const redirect = new URL(loginResponse.headers().location ?? '/', page.url());
+  if (redirect.pathname === '/login') {
+    if (redirect.searchParams.has('auth_rate_limited')) {
+      throw new Error('Web sign-in was rate limited. Wait for the sign-in window to reset.');
+    }
+    throw new Error('Web sign-in returned to Login without establishing a session.');
+  }
   await normalizeAuthCookiesForLocalHttp(page, loginResponse.headersArray());
+  await expectAuthenticatedHome(page);
+}
+
+export async function expectAuthenticatedHome(page: Page) {
   await page.goto('/');
   await page.waitForLoadState('domcontentloaded');
   await waitForAppInteractive(page);
@@ -49,7 +60,7 @@ export async function authenticateAs(page: Page, username: string, pin: string) 
   const usernameInput = page.locator('#username, input[name="username"], input[autocomplete="username"]').first();
   const loginStillVisible = await usernameInput.isVisible().catch(() => false);
   if (loginStillVisible) {
-    const authAlert = await page.locator('.auth-alert').textContent().catch(() => null);
+    const authAlert = await page.locator('.auth-alert').textContent({ timeout: 1_000 }).catch(() => null);
     throw new Error(`Login did not establish a Web session. ${authAlert?.trim() || 'No auth error message was rendered.'}`);
   }
 }

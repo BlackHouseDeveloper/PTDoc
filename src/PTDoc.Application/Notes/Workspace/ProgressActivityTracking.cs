@@ -18,6 +18,12 @@ public sealed class ProgressActivityTrackingV1
     public List<ProgressActivityReference> NewlyDifficult { get; set; } = [];
 }
 
+public sealed class ProgressIntakeConflictException : InvalidOperationException
+{
+    public ProgressIntakeConflictException()
+        : base("The submitted activity history differs from this Progress note. Reload the latest draft and review the recorded activities before copying. No answers were replaced.") { }
+}
+
 public static class ProgressActivityTracking
 {
     public static ProgressActivityTrackingV1 Clone(ProgressActivityTrackingV1 value) =>
@@ -38,13 +44,55 @@ public static class ProgressActivityTracking
     private static string Key(BodyPart region, string category, string text) => "activity-v1-" +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{region}\n{category.Trim()}\n{text.Trim()}"))).ToLowerInvariant();
 
-    public static ProgressActivityTrackingV1 BaselineFrom(NoteWorkspaceV2Payload source, Guid? sourceNoteId)
+    public static ProgressActivityTrackingV1 BaselineFrom(NoteWorkspaceV2Payload source, Guid? sourceNoteId) =>
+        BuildBaseline(source, sourceNoteId, currentVisit: false);
+
+    public static ProgressActivityTrackingV1 ForCurrentVisit(NoteWorkspaceV2Payload source, Guid noteId) =>
+        BuildBaseline(source, noteId, currentVisit: true);
+
+    private static ProgressActivityTrackingV1 BuildBaseline(NoteWorkspaceV2Payload source, Guid? sourceNoteId, bool currentVisit)
     {
         var history = source.ProgressQuestionnaire?.Activities;
-        var baseline = (history?.Baseline ?? []).Concat(history?.NewlyDifficult ?? []).ToList();
+        // A draft can contain both carried-forward entries and this visit's additions.
+        // Filter by origin before deduplication so a current entry cannot hide prior history.
+        var additions = (history?.NewlyDifficult ?? []).Where(a => !currentVisit || a.SourceNoteId != sourceNoteId);
+        var baseline = (history?.Baseline ?? []).Concat(additions).ToList();
         baseline.AddRange(source.Subjective.FunctionalLimitations.Where(f => !string.IsNullOrWhiteSpace(f.Description))
             .Select(f => RecordedActivity(f.BodyPart, f.Description, f.Category, sourceNoteId, source.SeedContext.SourceIntakeId, f.WordingVersion)));
         return new() { Baseline = baseline.DistinctBy(a => a.Id).ToList() };
+    }
+
+    public static ProgressActivityTrackingV1 MergeReviewed(NoteWorkspaceV2Payload destination, Guid noteId,
+        WorkspaceProgressNoteQuestionnaireV2 reviewed)
+    {
+        var saved = destination.ProgressQuestionnaire?.Activities;
+        if (Validate(reviewed).Count != 0 ||
+            (destination.ProgressQuestionnaire is { } previous && Validate(previous).Count != 0))
+            throw new ProgressIntakeConflictException();
+
+        var merged = saved is null ? ForCurrentVisit(destination, noteId) : Clone(saved);
+        if (reviewed.Activities is not { } incoming) return merged;
+
+        // The issued list can include recorded functional limitations and, on older
+        // forms, same-visit additions. Only the saved baseline can take change states.
+        var recorded = BaselineFrom(destination, noteId).Baseline;
+        if (merged.Baseline.Any(a => !incoming.Baseline.Contains(a)) ||
+            incoming.Baseline.Any(a => !recorded.Contains(a)))
+            throw new ProgressIntakeConflictException();
+
+        foreach (var id in incoming.ImprovedIds.Concat(incoming.SameIds).Concat(incoming.WorseIds))
+        {
+            if (!merged.Baseline.Any(a => a.Id == id)) throw new ProgressIntakeConflictException();
+            merged.ImprovedIds.Remove(id);
+            merged.SameIds.Remove(id);
+            merged.WorseIds.Remove(id);
+        }
+        merged.ImprovedIds.UnionWith(incoming.ImprovedIds);
+        merged.SameIds.UnionWith(incoming.SameIds);
+        merged.WorseIds.UnionWith(incoming.WorseIds);
+        merged.NewlyDifficult = merged.NewlyDifficult.Concat(incoming.NewlyDifficult)
+            .DistinctBy(a => a.Id).ToList();
+        return merged;
     }
 
     public static IReadOnlyList<string> Validate(WorkspaceProgressNoteQuestionnaireV2 questionnaire)

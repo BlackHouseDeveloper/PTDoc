@@ -1,7 +1,7 @@
 import { expect, Page, TestInfo } from '@playwright/test';
 import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { authenticateAs, waitForAppInteractive } from './auth';
+import { attachConsoleCapture, authenticateAs, expectAuthenticatedHome, waitForAppInteractive } from './auth';
 
 export type FaultRule = {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -29,7 +29,25 @@ export type LiveApiResponse = {
   json(): Promise<unknown>;
 };
 
-export async function loginAs(page: Page, role: 'admin' | 'pt' | 'pta') {
+export async function loginAs(page: Page, role: 'admin' | 'pt' | 'pta', editor: 'primary' | 'secondary' = 'primary') {
+  const prepared = process.env.PTDOC_UI_QA_LOCAL_SESSIONS;
+  if (prepared && role !== 'pta') {
+    requireFaultControl();
+    const sessions = JSON.parse(prepared);
+    if (sessions.origin !== webBaseUrl || new URL(webBaseUrl).hostname !== '127.0.0.1') {
+      throw new Error('Local session origin does not match the disposable Web host.');
+    }
+    if (editor === 'secondary' && role !== 'admin') throw new Error('Only Admin has a second editor fixture.');
+    const session = sessions[editor === 'secondary' ? 'secondAdmin' : role];
+    attachConsoleCapture(page);
+    apiAccessTokens.delete(page);
+    await page.context().clearCookies();
+    await page.context().addCookies(session.cookies);
+    await expectAuthenticatedHome(page);
+    apiAccessTokens.set(page, session.token);
+    activeRole = role;
+    return;
+  }
   const username = role === 'admin'
     ? process.env.PTDOC_UI_QA_ADMIN_USERNAME ?? process.env.PTDOC_UI_QA_USERNAME
     : role === 'pt'
@@ -50,6 +68,25 @@ export async function loginWithCredentials(page: Page, username: string, pin: st
   await authenticateAs(page, username, pin);
   await authenticateApi(page, username, pin);
   activeRole = role;
+}
+
+export async function saveDraftAndWait(page: Page) {
+  await page.getByTestId('footer-save').click();
+  // A substring match accepted "Unsaved" and navigated away before the write.
+  await expect(page.getByTestId('footer-state-label')).toHaveText(/•\s*Saved\s*$/);
+}
+
+export function nextClinicWeekday(timeZone?: string, now = new Date()) {
+  // Advance calendar days in the clinic, independent of the runner's local
+  // clock and of any daylight-saving transition across the weekend.
+  const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone }).format(now);
+  const date = new Date(localDate + 'T00:00:00Z');
+  let daysAhead = 0;
+  do {
+    date.setUTCDate(date.getUTCDate() + 1);
+    daysAhead++;
+  } while (date.getUTCDay() === 0 || date.getUTCDay() === 6);
+  return { day: date.toISOString().slice(0, 10), daysAhead };
 }
 
 export async function gotoInteractive(page: Page, route: string) {
