@@ -86,7 +86,7 @@
 
 <!-- New Appointment Modal -->
 <NewAppointmentModal @key="appointmentFormInitialValues"
-                    IsOpen="@isNewAppointmentModalOpen"
+                    IsOpen="@ShowNewAppointmentModal"
                     IsOpenChanged="@HandleNewAppointmentModalChanged"
                     IsSuspended="@IsNewAppointmentModalSuspended"
                     Title="@(isRescheduleMode ? "Edit Appointment" : "New Appointment")"
@@ -191,8 +191,11 @@
     private bool isPreparingPendingSendIntake;
     private bool isResumingAppointmentModalAfterChild;
 
+    // A click during startup must use the same visit type IDs before and after Add Patient.
+    private bool visitTypesLoaded;
+    private bool ShowNewAppointmentModal => isNewAppointmentModalOpen && visitTypesLoaded;
     private bool IsAnyModalOpen =>
-        isNewAppointmentModalOpen
+        ShowNewAppointmentModal
         || isAddPatientModalOpen
         || isSendIntakeModalOpen
         || isAppointmentDetailModalOpen
@@ -228,6 +231,7 @@
         ApplyRouteQuery();
         await LoadPatientsAsync();
         await LoadVisitTypesAsync();
+        visitTypesLoaded = true;
         await LoadAppointmentsAsync();
     }
 

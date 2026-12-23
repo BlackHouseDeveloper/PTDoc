@@ -26,6 +26,14 @@ public sealed class NoteWorkspaceApiService(
     private readonly NoteWorkspacePayloadMapper _payloadMapper = new(intakeReferenceData, outcomeMeasureRegistry);
     private InterventionLibraryCatalog? _interventionLibraryCatalog;
 
+    public async Task<ReEvaluationComparison> GetReEvaluationComparisonAsync(
+        Guid patientId, DateOnly serviceDate, CancellationToken cancellationToken = default)
+    {
+        var route = FormattableString.Invariant($"/api/v2/notes/workspace/{patientId}/re-evaluation-comparison?serviceDate={serviceDate:yyyy-MM-dd}");
+        return await httpClient.GetFromJsonAsync<ReEvaluationComparison>(route, SerializerOptions, cancellationToken)
+            ?? throw new HttpRequestException("Signed comparison could not be loaded.");
+    }
+
     public async Task<NoteWorkspaceLoadResult> LoadAsync(
         Guid patientId,
         Guid noteId,

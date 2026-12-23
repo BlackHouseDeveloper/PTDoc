@@ -39,8 +39,9 @@ tests. The runner starts its own local hosts and uses a disposable database.
 
 - copies `src/PTDoc.Api/PTDoc.db` into a temporary directory;
 - allocates isolated loopback ports for API, fault proxy, and Web;
-- signs in the PT and two independent Admin editors once per run, sharing their
-  local sessions in memory across worker restarts to stay inside the PIN limit.
+- signs in the PT and two independent Admin editors on demand. The runner keeps
+  local sessions in memory across worker restarts and replaces them after 11
+  minutes of reuse, before the Web inactivity deadline.
   The separate session-boundary suite uses fresh Web sign-ins for each case;
 - uses the existing Development null email/SMS senders and communication diagnostics;
 - forwards Web API traffic through a nonce-protected, route-allowlisted fault proxy;

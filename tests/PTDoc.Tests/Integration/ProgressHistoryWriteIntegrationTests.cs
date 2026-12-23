@@ -22,6 +22,7 @@ public sealed class ProgressHistoryWriteIntegrationTests(PtDocApiFactory factory
     [InlineData(false, "partial")]
     [InlineData(true, "partial")]
     [InlineData(true, "prior-partial")]
+    [InlineData(true, "prior-null-newly-difficult")]
     [InlineData(true, "omit")]
     [InlineData(true, "legacy")]
     [InlineData(false, "missing-schema")]
@@ -32,6 +33,7 @@ public sealed class ProgressHistoryWriteIntegrationTests(PtDocApiFactory factory
         var patientId = await CreatePatientAsync(client);
         var original = CreatePayload();
         if (change == "prior-partial") original.ProgressQuestionnaire.Activities = new() { Baseline = null! };
+        if (change == "prior-null-newly-difficult") original.ProgressQuestionnaire.Activities = new() { NewlyDifficult = null! };
         var originalJson = JsonSerializer.Serialize(original, JsonOptions);
         var modified = new DateTime(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc);
         Guid? noteId = null;
@@ -54,7 +56,7 @@ public sealed class ProgressHistoryWriteIntegrationTests(PtDocApiFactory factory
         }
 
         var incoming = CreatePayload();
-        if (change == "prior-partial") incoming.ProgressQuestionnaire.Activities = new();
+        if (change is "prior-partial" or "prior-null-newly-difficult") incoming.ProgressQuestionnaire.Activities = new();
         if (change == "version") incoming.ProgressQuestionnaire.Activities = new() { Version = 99 };
         if (change == "partial") incoming.ProgressQuestionnaire.Activities = new() { Baseline = null! };
         if (change == "omit") incoming.ProgressQuestionnaire.PercentImproved = null;

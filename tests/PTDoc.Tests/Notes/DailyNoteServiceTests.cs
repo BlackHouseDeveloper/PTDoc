@@ -1379,7 +1379,10 @@ public class DailyNoteServiceTests : IDisposable
         note.ContentJson = original;
         _db.ObjectiveMetrics.Add(new ObjectiveMetric
         {
-            NoteId = noteId, BodyPart = BodyPart.Other, MetricType = MetricType.Other, Value = "typed only"
+            NoteId = noteId,
+            BodyPart = BodyPart.Other,
+            MetricType = MetricType.Other,
+            Value = "typed only"
         });
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();

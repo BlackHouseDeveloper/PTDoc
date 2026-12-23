@@ -28,6 +28,11 @@ public static class NoteWorkspaceV2Endpoints
             .WithName("GetEvaluationSeedWorkspaceV2")
             .WithSummary("Build a typed Evaluation workspace seed from the latest applicable intake");
 
+        group.MapGet("/{patientId:guid}/re-evaluation-comparison", GetReEvaluationComparison)
+            .RequireAuthorization(AuthorizationPolicies.NoteRead)
+            .WithName("GetReEvaluationComparison")
+            .WithSummary("Read signed baseline and prior status separately from current findings");
+
         group.MapGet("/{patientId:guid}/carry-forward", GetCarryForwardSeed)
             .RequireAuthorization(AuthorizationPolicies.NoteRead)
             .WithName("GetCarryForwardSeedWorkspaceV2")
@@ -59,6 +64,13 @@ public static class NoteWorkspaceV2Endpoints
             .WithSummary("Search CPT reference data available to the v2 workspace");
 
         return app;
+    }
+
+    private static async Task<IResult> GetReEvaluationComparison(
+        Guid patientId, [FromQuery] DateOnly serviceDate, INoteWorkspaceV2Service service, CancellationToken cancellationToken)
+    {
+        var comparison = await service.GetReEvaluationComparisonAsync(patientId, serviceDate, cancellationToken);
+        return comparison is null ? Results.NotFound() : Results.Ok(comparison);
     }
 
     private static async Task<IResult> LoadWorkspace(

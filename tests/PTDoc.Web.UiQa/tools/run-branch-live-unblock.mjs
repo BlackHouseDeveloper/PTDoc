@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { startFaultProxy } from './fault-proxy.mjs';
-import { prepareLiveSessions } from './live-sessions.mjs';
+import { createLiveSessionProvider } from './live-sessions.mjs';
 import {
   allocateUniqueLoopbackPorts,
   createDisposableDatabase,
@@ -67,9 +67,16 @@ try {
   });
   await waitForHttp(`${apiOrigin}/health/live`, { process: apiProcess });
 
+  const fixtureEnv = {
+    ...process.env,
+    PTDOC_UI_QA_ADMIN_USERNAME: process.env.PTDOC_UI_QA_ADMIN_USERNAME ?? process.env.PTDOC_UI_QA_USERNAME ?? 'testuser',
+    PTDOC_UI_QA_PT_USERNAME: process.env.PTDOC_UI_QA_PT_USERNAME ?? 'amorgan',
+    PTDOC_UI_QA_PTA_USERNAME: process.env.PTDOC_UI_QA_PTA_USERNAME ?? 'rlopez'
+  };
   faultProxy = await startFaultProxy({
     upstream: apiOrigin,
     port: proxyPort,
+    getSession: sessionBoundary ? undefined : createLiveSessionProvider(webOrigin, fixtureEnv),
     nonce: randomUUID()
   });
 
@@ -111,14 +118,6 @@ try {
     startedAtUtc: new Date().toISOString()
   }, null, 2));
 
-  const fixtureEnv = {
-    ...process.env,
-    PTDOC_UI_QA_ADMIN_USERNAME: process.env.PTDOC_UI_QA_ADMIN_USERNAME ?? process.env.PTDOC_UI_QA_USERNAME ?? 'testuser',
-    PTDOC_UI_QA_PT_USERNAME: process.env.PTDOC_UI_QA_PT_USERNAME ?? 'amorgan',
-    PTDOC_UI_QA_PTA_USERNAME: process.env.PTDOC_UI_QA_PTA_USERNAME ?? 'rlopez'
-  };
-  // The session-boundary suite deliberately signs in afresh on each attempt.
-  const sessions = sessionBoundary ? undefined : await prepareLiveSessions(webOrigin, fixtureEnv);
   const playwright = startProcess('npx', [
     'playwright', 'test', sessionBoundary ? 'tests/session-circuit-boundary.spec.ts' : 'tests/branch-live-unblock.spec.ts',
     ...(sessionBoundary ? ['--config', 'playwright.session-boundary.config.ts'] : []),
@@ -130,7 +129,7 @@ try {
       PTDOC_WEB_BASE_URL: webOrigin,
       PTDOC_UI_QA_USERNAME: fixtureEnv.PTDOC_UI_QA_ADMIN_USERNAME,
       PTDOC_UI_QA_STORAGE_STATE: '',
-      PTDOC_UI_QA_LOCAL_SESSIONS: sessions ? JSON.stringify(sessions) : '',
+      PTDOC_UI_QA_LOCAL_SESSIONS: sessionBoundary ? '' : 'true',
       PTDOC_UI_QA_LIVE_RUN_ID: runId,
       PTDOC_UI_QA_ARTIFACT_DIR: artifactDirectory,
       PTDOC_UI_QA_FAULT_PROXY_CONTROL_URL: faultProxy.controlUrl,

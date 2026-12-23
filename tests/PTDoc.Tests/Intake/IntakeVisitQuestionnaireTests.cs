@@ -70,8 +70,51 @@ public sealed class IntakeVisitQuestionnaireTests
         Assert.Equal(walking.Id, Assert.Single(merged.ImprovedIds));
         Assert.Equal(new[] { reaching, stairs }, merged.NewlyDifficult);
 
+        issued.WorseIds.Add(standing.Id);
+        var partial = ProgressActivityTracking.MergeReviewed(note, noteId, reviewed);
+        Assert.Equal(new[] { walking, standing }, partial.Baseline);
+        Assert.Equal(new[] { reaching, stairs }, partial.NewlyDifficult);
+        var copy = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.ProgressNote,
+            ProgressQuestionnaire = new() { Activities = partial }
+        };
+        var persisted = new ClinicalNote { Id = noteId, NoteType = NoteType.ProgressNote, ContentJson = original };
+        ProgressActivityTracking.ValidateNoteWrite(persisted, JsonSerializer.Serialize(copy));
+        persisted.NoteType = NoteType.Daily;
+        Assert.Throws<InvalidOperationException>(() => ProgressActivityTracking.ValidateNoteWrite(persisted, JsonSerializer.Serialize(copy)));
+        persisted.NoteType = NoteType.ProgressNote;
+        partial.Baseline.Add(stairs);
+        partial.NewlyDifficult.Remove(stairs);
+        Assert.Throws<InvalidOperationException>(() =>
+            ProgressActivityTracking.ValidateNoteWrite(persisted, JsonSerializer.Serialize(copy)));
+
         issued.Baseline[2] = standing with { SourceNoteId = priorNoteId };
         Assert.Throws<ProgressIntakeConflictException>(() => ProgressActivityTracking.MergeReviewed(note, noteId, reviewed));
+        Assert.Equal(original, JsonSerializer.Serialize(note));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ProgressIntake_IncompleteHistoryCanBeReadButCannotBeReplaced(bool missingBaseline)
+    {
+        var noteId = Guid.NewGuid();
+        var activity = ProgressActivityTracking.RecordedActivity(BodyPart.Knee, "Walking", "Function", Guid.NewGuid());
+        var history = missingBaseline
+            ? new ProgressActivityTrackingV1 { Baseline = null!, NewlyDifficult = [activity] }
+            : new ProgressActivityTrackingV1 { Baseline = [activity], NewlyDifficult = null! };
+        var note = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.ProgressNote,
+            ProgressQuestionnaire = new() { Activities = history }
+        };
+        var original = JsonSerializer.Serialize(note);
+        var issued = ProgressActivityTracking.ForCurrentVisit(note, noteId);
+        Assert.Equal(activity, Assert.Single(issued.Baseline));
+        issued.ImprovedIds.Add(activity.Id);
+        Assert.Throws<ProgressIntakeConflictException>(() =>
+            ProgressActivityTracking.MergeReviewed(note, noteId, new() { Activities = issued }));
         Assert.Equal(original, JsonSerializer.Serialize(note));
     }
 

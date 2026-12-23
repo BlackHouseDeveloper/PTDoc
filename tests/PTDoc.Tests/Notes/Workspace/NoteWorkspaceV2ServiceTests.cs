@@ -406,8 +406,11 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         var patient = new Patient { FirstName = "Synthetic", LastName = "Cedar", ClinicId = Guid.NewGuid() };
         var note = new ClinicalNote
         {
-            PatientId = patient.Id, ClinicId = patient.ClinicId, NoteType = NoteType.ProgressNote,
-            DateOfService = DateTime.UtcNow, NoteStatus = NoteStatus.Draft
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            NoteType = NoteType.ProgressNote,
+            DateOfService = DateTime.UtcNow,
+            NoteStatus = NoteStatus.Draft
         };
         var stairs = new ProgressActivityReference("stairs", BodyPart.Knee, "Stairs", "Mobility", "v1", note.Id);
         note.ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
@@ -415,14 +418,19 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
             NoteType = NoteType.ProgressNote,
             ProgressQuestionnaire = new()
             {
-                PercentImproved = 37.5m, SetbackDetails = "Preserve", Activities = new() { NewlyDifficult = [stairs] }
+                PercentImproved = 37.5m,
+                SetbackDetails = "Preserve",
+                Activities = new() { NewlyDifficult = [stairs] }
             }
         });
         var intake = new IntakeForm
         {
-            PatientId = patient.Id, ClinicId = patient.ClinicId, EncounterNoteId = note.Id,
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            EncounterNoteId = note.Id,
             QuestionnaireDefinitionId = IntakeQuestionnaireDefinitions.ProgressV1,
-            IsLocked = true, SubmittedAt = DateTime.UtcNow,
+            IsLocked = true,
+            SubmittedAt = DateTime.UtcNow,
             ResponseJson = JsonSerializer.Serialize(new IntakeResponseDraft
             {
                 IntakeFlowVersion = 2,
@@ -431,7 +439,8 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
                     CurrentPain = 3,
                     Progress = new()
                     {
-                        PercentImproved = 42.5m, AdditionalInformation = "Cedar Progress intake 35",
+                        PercentImproved = 42.5m,
+                        AdditionalInformation = "Cedar Progress intake 35",
                         Activities = new() { Baseline = [stairs] }
                     }
                 }
@@ -445,8 +454,12 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         Assert.NotNull(seed);
         var saved = await _service.SaveAsync(new()
         {
-            NoteId = note.Id, PatientId = patient.Id, NoteType = note.NoteType,
-            DateOfService = note.DateOfService, ExpectedLastModifiedUtc = note.LastModifiedUtc, Payload = seed.Payload
+            NoteId = note.Id,
+            PatientId = patient.Id,
+            NoteType = note.NoteType,
+            DateOfService = note.DateOfService,
+            ExpectedLastModifiedUtc = note.LastModifiedUtc,
+            Payload = seed.Payload
         });
         Assert.True(saved.IsValid, string.Join(", ", saved.Errors));
         _context.ChangeTracker.Clear();
@@ -566,6 +579,72 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         Assert.Empty(_context.ClinicalNotes);
     }
 
+    [Theory]
+    [InlineData(NoteType.Daily)]
+    [InlineData(NoteType.ProgressNote)]
+    public async Task ReEvaluationComparison_OnlyShowsSignedClinicalContextThroughVisitDate(NoteType priorType)
+    {
+        var patient = new Patient { ClinicId = Guid.NewGuid(), FirstName = "Synthetic", LastName = "Return" };
+        var visit = new DateTime(2026, 4, 15, 12, 0, 0, DateTimeKind.Utc);
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        ClinicalNote AddNote(NoteType type, int days)
+        {
+            var payload = new NoteWorkspaceV2Payload { NoteType = type };
+            payload.Assessment.AssessmentNarrative = $"Assessment at {days}";
+            payload.Subjective.CurrentLevelOfFunction = "Earlier intake response";
+            payload.SeedContext.SourceIntakeId = Guid.NewGuid();
+            payload.ProgressQuestionnaire.GoalProgress = "Somewhat";
+            payload.Assessment.Goals.Add(new() { Description = "Walk independently", Status = GoalStatus.Met });
+            payload.DailyTreatment.ResponseToTreatment = "Treatment response";
+            payload.Objective.Metrics.Add(new() { BodyPart = BodyPart.Knee, Name = "Flexion", Value = "80", Unit = "degrees" });
+            var note = new ClinicalNote
+            {
+                PatientId = patient.Id,
+                ClinicId = patient.ClinicId,
+                NoteType = type,
+                NoteStatus = NoteStatus.Signed,
+                DateOfService = visit.AddDays(days),
+                ContentJson = JsonSerializer.Serialize(payload, json)
+            };
+            _context.ClinicalNotes.Add(note);
+            return note;
+        }
+
+        _context.Patients.Add(patient);
+        AddNote(NoteType.Evaluation, -20);
+        AddNote(NoteType.ProgressNote, -15);
+        var baseline = AddNote(NoteType.Evaluation, -10);
+        AddNote(NoteType.Evaluation, -9).IsReEvaluation = true;
+        AddNote(priorType == NoteType.Daily ? NoteType.ProgressNote : NoteType.Daily, -8);
+        var prior = AddNote(priorType, -7);
+        AddNote(NoteType.Daily, -6).NoteStatus = NoteStatus.Draft;
+        AddNote(NoteType.ProgressNote, -5).IsAddendum = true;
+        AddNote(NoteType.Daily, -4).PatientId = Guid.NewGuid();
+        AddNote(NoteType.ProgressNote, -3).ClinicId = Guid.NewGuid();
+        AddNote(NoteType.Daily, 1);
+        AddNote(NoteType.Evaluation, 2);
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+
+        var result = await _service.GetReEvaluationComparisonAsync(patient.Id, DateOnly.FromDateTime(visit));
+        Assert.NotNull(result);
+        Assert.Equal(baseline.Id, result.Baseline!.NoteId);
+        Assert.Equal("Assessment at -10", result.Baseline.Assessment);
+        Assert.Contains("Flexion 80 degrees", Assert.Single(result.Baseline.Measurements));
+        Assert.Equal(prior.Id, result.PriorStatus!.NoteId);
+        Assert.Equal(priorType == NoteType.Daily ? "Treatment response" : null, result.PriorStatus.TreatmentResponse);
+        Assert.Equal("Walk independently (Met)", Assert.Single(result.PriorStatus.Goals));
+        Assert.DoesNotContain("Somewhat", JsonSerializer.Serialize(result));
+        Assert.DoesNotContain("Earlier intake response", JsonSerializer.Serialize(result));
+        Assert.DoesNotContain("Intake", JsonSerializer.Serialize(result));
+        Assert.Empty(_context.ChangeTracker.Entries<ClinicalNote>());
+
+        var atBaseline = await _service.GetReEvaluationComparisonAsync(patient.Id, DateOnly.FromDateTime(baseline.DateOfService));
+        Assert.Equal(baseline.Id, atBaseline!.Baseline!.NoteId);
+        Assert.Null(atBaseline.PriorStatus);
+        Assert.Null(await _service.GetReEvaluationComparisonAsync(Guid.NewGuid(), DateOnly.FromDateTime(visit)));
+    }
+
     [Fact]
     public async Task ProgressActivityHistory_CarriesNewCatalogActivityIntoNextVisitWithoutChangingSignedSource()
     {
@@ -649,30 +728,47 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         var patient = new Patient { FirstName = "Synthetic", LastName = "Prior", ClinicId = Guid.NewGuid() };
         var appointment = new Appointment
         {
-            PatientId = patient.Id, ClinicId = patient.ClinicId, AppointmentType = AppointmentType.ReEvaluation,
-            StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow.AddMinutes(30)
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            AppointmentType = AppointmentType.ReEvaluation,
+            StartTimeUtc = DateTime.UtcNow,
+            EndTimeUtc = DateTime.UtcNow.AddMinutes(30)
         };
         var note = new ClinicalNote
         {
-            PatientId = patient.Id, ClinicId = patient.ClinicId, AppointmentId = appointment.Id,
-            DateOfService = DateTime.UtcNow, NoteType = NoteType.ProgressNote, ContentJson = "{}"
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            AppointmentId = appointment.Id,
+            DateOfService = DateTime.UtcNow,
+            NoteType = NoteType.ProgressNote,
+            ContentJson = "{}"
         };
         _context.AddRange(patient, appointment, note);
         await _context.SaveChangesAsync();
         var pta = CreateService(_context, Roles.PTA);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => pta.SaveAsync(new()
         {
-            PatientId = patient.Id, NoteId = note.Id, NoteType = NoteType.Daily, DateOfService = note.DateOfService
+            PatientId = patient.Id,
+            NoteId = note.Id,
+            NoteType = NoteType.Daily,
+            DateOfService = note.DateOfService
         }));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => pta.SaveAsync(new()
         {
-            PatientId = patient.Id, AppointmentId = appointment.Id, NoteType = NoteType.Evaluation,
-            DateOfService = note.DateOfService, IsReEvaluation = true
+            PatientId = patient.Id,
+            AppointmentId = appointment.Id,
+            NoteType = NoteType.Evaluation,
+            DateOfService = note.DateOfService,
+            IsReEvaluation = true
         }));
         var saved = await _service.SaveAsync(new()
         {
-            PatientId = patient.Id, NoteId = note.Id, AppointmentId = appointment.Id,
-            NoteType = NoteType.ProgressNote, DateOfService = note.DateOfService, Payload = new()
+            PatientId = patient.Id,
+            NoteId = note.Id,
+            AppointmentId = appointment.Id,
+            NoteType = NoteType.ProgressNote,
+            DateOfService = note.DateOfService,
+            Payload = new()
         });
         Assert.True(saved.IsValid, string.Join(", ", saved.Errors));
         var existing = await _context.ClinicalNotes.AsNoTracking().SingleAsync();
@@ -690,15 +786,21 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         var patient = new Patient { FirstName = "Synthetic", LastName = "Visit", ClinicId = Guid.NewGuid() };
         var appointment = new Appointment
         {
-            PatientId = patient.Id, ClinicId = patient.ClinicId, AppointmentType = type,
-            StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow.AddMinutes(30)
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            AppointmentType = type,
+            StartTimeUtc = DateTime.UtcNow,
+            EndTimeUtc = DateTime.UtcNow.AddMinutes(30)
         };
         _context.AddRange(patient, appointment);
         await _context.SaveChangesAsync();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.SaveAsync(new()
         {
-            PatientId = patient.Id, AppointmentId = appointment.Id, DateOfService = DateTime.UtcNow,
-            NoteType = noteType, IsReEvaluation = reevaluation
+            PatientId = patient.Id,
+            AppointmentId = appointment.Id,
+            DateOfService = DateTime.UtcNow,
+            NoteType = noteType,
+            IsReEvaluation = reevaluation
         }));
         Assert.Contains("does not match the appointment", error.Message);
         Assert.Empty(_context.ClinicalNotes);

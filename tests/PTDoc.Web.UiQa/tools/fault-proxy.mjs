@@ -34,6 +34,7 @@ export async function startFaultProxy({
   host = '127.0.0.1',
   port = 0,
   nonce = randomUUID(),
+  getSession,
   logger = () => { }
 }) {
   const upstreamUrl = new URL(upstream);
@@ -45,8 +46,8 @@ export async function startFaultProxy({
   const server = http.createServer(async (request, response) => {
     try {
       const requestUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? host}`);
-      if (requestUrl.pathname === CONTROL_PATH) {
-        await handleControlRequest(request, response, rules, nonce);
+      if (requestUrl.pathname === CONTROL_PATH || requestUrl.pathname === CONTROL_PATH + '/session') {
+        await handleControlRequest(request, response, rules, nonce, requestUrl, getSession);
         return;
       }
 
@@ -148,13 +149,23 @@ export function validateFaultRule(value) {
   };
 }
 
-async function handleControlRequest(request, response, rules, nonce) {
+async function handleControlRequest(request, response, rules, nonce, url, getSession) {
   if (request.headers[CONTROL_HEADER] !== nonce) {
     request.resume();
     writeJson(response, 403, { error: 'Fault proxy control access denied.' });
     return;
   }
 
+  if (url.pathname === CONTROL_PATH + '/session') {
+    request.resume();
+    const editor = url.searchParams.get('editor');
+    if (!getSession || request.method !== 'POST' || !['pt', 'admin', 'secondAdmin'].includes(editor)) {
+      writeJson(response, 400, { error: 'Invalid local editor request.' });
+      return;
+    }
+    writeJson(response, 200, await getSession(editor));
+    return;
+  }
   if (request.method === 'GET') {
     writeJson(response, 200, { rules: rules.map(sanitizeRule) });
     return;

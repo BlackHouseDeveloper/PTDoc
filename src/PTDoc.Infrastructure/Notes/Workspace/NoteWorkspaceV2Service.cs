@@ -194,6 +194,65 @@ public sealed class NoteWorkspaceV2Service(
         };
     }
 
+    public async Task<ReEvaluationComparison?> GetReEvaluationComparisonAsync(
+        Guid patientId, DateOnly serviceDate, CancellationToken cancellationToken = default)
+    {
+        var patient = await db.Patients.AsNoTracking()
+            .Where(p => p.Id == patientId)
+            .Select(p => new { p.ClinicId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (patient is null) return null;
+
+        var endOfVisit = serviceDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
+        var signed = db.ClinicalNotes.AsNoTracking().Include(n => n.ObjectiveMetrics)
+            .Where(n => n.PatientId == patientId && n.ClinicId == patient.ClinicId &&
+                !n.IsAddendum && n.DateOfService <= endOfVisit &&
+                (n.NoteStatus == NoteStatus.Signed || n.SignedUtc != null ||
+                    (n.SignatureHash != null && n.SignatureHash.Trim() != "")))
+            .OrderByDescending(n => n.DateOfService)
+            .ThenByDescending(n => n.LastModifiedUtc)
+            .ThenByDescending(n => n.Id);
+        var baseline = await signed.FirstOrDefaultAsync(n =>
+            n.NoteType == NoteType.Evaluation && !n.IsReEvaluation, cancellationToken);
+        var start = DateTime.SpecifyKind(baseline?.DateOfService.Date ?? DateTime.MinValue, DateTimeKind.Utc);
+        var prior = await signed.FirstOrDefaultAsync(n => n.DateOfService >= start &&
+            (n.NoteType == NoteType.Daily || n.NoteType == NoteType.ProgressNote), cancellationToken);
+        return new ReEvaluationComparison(
+            await SummarizeAsync(baseline, cancellationToken),
+            await SummarizeAsync(prior, cancellationToken));
+    }
+
+    private async Task<SignedVisitSummary?> SummarizeAsync(ClinicalNote? note, CancellationToken cancellationToken)
+    {
+        if (note is null) return null;
+        var payload = (await DeserializePayloadAsync(note, cancellationToken)).Payload;
+        var assessment = payload.Assessment ?? new WorkspaceAssessmentV2();
+        var objective = payload.Objective ?? new WorkspaceObjectiveV2();
+        var metrics = objective.MeasurementSchemaVersion is null
+            ? ObjectiveMetricDimensions.SavedMeasurements(objective,
+                note.ObjectiveMetrics.OrderBy(m => m.Id).Select(ObjectiveMetricInputV2.FromMetric))
+            : objective.Metrics ?? [];
+        return new SignedVisitSummary(
+            note.Id, note.NoteType, note.DateOfService,
+            string.IsNullOrWhiteSpace(assessment.AssessmentNarrative) ? assessment.FindingsSummary : assessment.AssessmentNarrative,
+            note.NoteType == NoteType.Daily ? payload.DailyTreatment?.ResponseToTreatment : null,
+            payload.Plan?.PlanOfCareNarrative,
+            (assessment.DiagnosisCodes ?? []).Select(d => $"{d.Code} {d.Description}".Trim()).ToArray(),
+            (assessment.Goals ?? []).Select(g => $"{g.Description} ({g.Status})").ToArray(),
+            metrics.Where(m => m.IsWithinNormalLimits || !string.IsNullOrWhiteSpace(m.Value))
+                .Select(FormatComparisonMeasurement).ToArray());
+    }
+
+    private static string FormatComparisonMeasurement(ObjectiveMetricInputV2 metric)
+    {
+        string?[] parts =
+        [
+            metric.BodyPart.ToString(), metric.Side, metric.MotionMode?.ToString(), metric.MetricType.ToString(),
+            metric.Name, metric.IsWithinNormalLimits ? "WNL" : metric.Value, metric.IsWithinNormalLimits ? null : metric.Unit
+        ];
+        return string.Join(" ", parts.Where(value => !string.IsNullOrWhiteSpace(value)));
+    }
+
     public async Task<NoteWorkspaceV2CarryForwardResponse?> GetCarryForwardSeedAsync(
         Guid patientId,
         NoteType targetNoteType,

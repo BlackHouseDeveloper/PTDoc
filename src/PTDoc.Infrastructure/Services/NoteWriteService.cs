@@ -213,7 +213,7 @@ public sealed class NoteWriteService(
         }
 
         DailyQuestionnaireDefinition.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
-        ProgressActivityTracking.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
+        ProgressActivityTracking.ValidateNoteWrite(note, request.ContentJson ?? note.ContentJson);
         var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(db, note, request.ContentJson ?? note.ContentJson, ct);
         if (request.ContentJson is not null)
             ObjectiveMetricDimensions.EnsureValidJsonRevision(note.ContentJson, request.ContentJson, savedGrades);

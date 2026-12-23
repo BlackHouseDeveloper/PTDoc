@@ -422,7 +422,8 @@ public sealed class IntakeWizardPageTests : TestContext
         var form = PatientOutcomeRelease.Catalog.Single(c => c.Definition.InstrumentId == "lefs");
         draft.PatientOutcomes = new()
         {
-            Choices = [form], Responses = [new("lefs", form.Definition.Version, [])]
+            Choices = [form],
+            Responses = [new("lefs", form.Definition.Version, [])]
         };
         var service = ConfigureEncounterDrafts(draft);
         var firstSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

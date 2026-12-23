@@ -1,7 +1,9 @@
-// Prepare separate local editor sessions once in the runner. Playwright replaces
-// its worker after a failure, so a worker-local cache would repeat the sign-ins.
+// Keep sessions in the runner across Playwright worker restarts. Refresh on
+// demand with room for a full three-minute scenario before the 15-minute limit.
 // Do not write cookies, bearer tokens or PINs to the evidence directory.
-export async function prepareLiveSessions(origin, env, send = fetch) {
+const reuseWindowMs = 11 * 60 * 1000;
+
+export function createLiveSessionProvider(origin, env, send = fetch, now = Date.now) {
   const base = new URL(origin);
   if (base.origin !== origin || base.protocol !== 'http:' || base.hostname !== '127.0.0.1' || !base.port) {
     throw new Error('Disposable sessions require the isolated Web loopback origin.');
@@ -45,10 +47,20 @@ export async function prepareLiveSessions(origin, env, send = fetch) {
     return { cookies, token: body.token };
   }
 
-  return {
-    origin,
-    pt: await signIn('PT'),
-    admin: await signIn('ADMIN'),
-    secondAdmin: await signIn('ADMIN')
+  const sessions = new Map();
+  return async editor => {
+    if (!['pt', 'admin', 'secondAdmin'].includes(editor)) throw new Error('Unknown local editor.');
+    const start = now();
+    let entry = sessions.get(editor);
+    if (!entry || start < entry.start || start - entry.start >= reuseWindowMs) {
+      entry = { start, pending: signIn(editor === 'pt' ? 'PT' : 'ADMIN') };
+      sessions.set(editor, entry);
+    }
+    try {
+      return { origin, ...await entry.pending };
+    } catch (error) {
+      if (sessions.get(editor) === entry) sessions.delete(editor);
+      throw error;
+    }
   };
 }

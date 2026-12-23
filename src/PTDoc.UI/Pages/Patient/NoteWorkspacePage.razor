@@ -95,6 +95,23 @@ else
             </AuthorizeView>
         }
 
+        @if (_reEvaluationComparison is { } comparison)
+        {
+            <details class="note-workspace__intake-outcomes" data-testid="re-evaluation-comparison" open>
+                <summary>Signed history for comparison only</summary>
+                <div class="note-workspace__intake-outcome-content">
+                    <SignedVisitComparison Title="Evaluation baseline" Visit="@comparison.Baseline" />
+                    <SignedVisitComparison Title="Prior status" Visit="@comparison.PriorStatus" />
+                </div>
+            </details>
+        }
+        else if (_comparisonUnavailable)
+        {
+            <p class="note-workspace__alert note-workspace__alert--error" role="alert">
+                Signed history could not be loaded. Review the prior notes before finalizing this Re-evaluation.
+            </p>
+        }
+
         @if (_note.StructuredWorkspacePayload?.IntakeOutcomes is { } outcomes)
         {
             <details class="note-workspace__intake-outcomes">
@@ -393,7 +410,7 @@ else
                                    Disabled="@(IsWorkspaceReadOnly || _note.IsReEvaluation || _hasEncounterIntake || AvailableNoteTypes.Count <= 1)" />
                 @if (_note.IsReEvaluation)
                 {
-                    <p role="status">Re-evaluation · Use this visit’s full intake and fresh consent.</p>
+                    <p role="status">Re-evaluation · Enter current findings using this visit’s full intake and fresh consent.</p>
                 }
                 @if (_hasEncounterIntake)
                 {
@@ -724,6 +741,8 @@ else
     private Guid? _patientGuid;
     private Guid? _sourceAppointmentId;
     private string? _initialLoadError;
+    private ReEvaluationComparison? _reEvaluationComparison;
+    private bool _comparisonUnavailable;
     private string? _workspaceNotice;
     private string? _statusMessage;
     private string _statusTone = "info";
@@ -1010,6 +1029,8 @@ else
     {
         _isInitialLoading = true;
         _initialLoadError = null;
+        _reEvaluationComparison = null;
+        _comparisonUnavailable = false;
         _workspaceNotice = null;
         ClearValidationDetails();
         ClearStatusMessage();
@@ -1064,6 +1085,25 @@ else
                             await TryStartSeededEvaluationNoteFromAppointmentDailyAsync();
                         }
                     }
+                }
+            }
+
+            if (_disposed || route != (PatientId, NoteId)) return;
+            if (_note.IsReEvaluation && IsEvaluationNoteType(_note.NoteType) && _note.Status == NoteStatus.Draft)
+            {
+                // This comparison stays outside the editable payload, including
+                // when the clinician copies this encounter's submitted intake.
+                try
+                {
+                    var comparison = await NoteWorkspaceService.GetReEvaluationComparisonAsync(
+                        _patientGuid.Value, DateOnly.FromDateTime(_dateOfService));
+                    if (_disposed || route != (PatientId, NoteId)) return;
+                    _reEvaluationComparison = comparison;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+                {
+                    if (_disposed || route != (PatientId, NoteId)) return;
+                    _comparisonUnavailable = true;
                 }
             }
 

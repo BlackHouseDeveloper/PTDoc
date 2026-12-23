@@ -31,14 +31,20 @@ export type LiveApiResponse = {
 
 export async function loginAs(page: Page, role: 'admin' | 'pt' | 'pta', editor: 'primary' | 'secondary' = 'primary') {
   const prepared = process.env.PTDOC_UI_QA_LOCAL_SESSIONS;
-  if (prepared && role !== 'pta') {
+  if (prepared === 'true' && role !== 'pta') {
     requireFaultControl();
-    const sessions = JSON.parse(prepared);
-    if (sessions.origin !== webBaseUrl || new URL(webBaseUrl).hostname !== '127.0.0.1') {
+    const url = new URL(faultControlUrl! + '/session');
+    if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || new URL(webBaseUrl).hostname !== '127.0.0.1') {
       throw new Error('Local session origin does not match the disposable Web host.');
     }
     if (editor === 'secondary' && role !== 'admin') throw new Error('Only Admin has a second editor fixture.');
-    const session = sessions[editor === 'secondary' ? 'secondAdmin' : role];
+    url.searchParams.set('editor', editor === 'secondary' ? 'secondAdmin' : role);
+    const response = await fetch(url, {
+      method: 'POST', redirect: 'error', headers: { 'x-ptdoc-live-control': faultNonce! }
+    });
+    if (!response.ok) throw new Error(`Local ${role} session unavailable (HTTP ${response.status}).`);
+    const session = await response.json();
+    if (session.origin !== webBaseUrl) throw new Error('Unexpected local session origin.');
     attachConsoleCapture(page);
     apiAccessTokens.delete(page);
     await page.context().clearCookies();

@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web sign-in distinguishes temporary throttling from invalid credentials. Documentation and Compliance icons now resolve from the static asset root.
 - The local browser harness reuses independent editor sessions within the existing sign-in limit, schedules PT visits during open hours, and completes the disposable PT’s first sign-in. Intake checks use the current accessible labels. Measurement and exercise checks wait for the exact saved state before reloading.
 - All 16 local Release browser scenarios passed on December 23, including the nine that previously failed. The subsequent Release CoreCi run and local release gates also passed. The [retest register](client-review/beta-35-remediation.md#candidate-evidence) tracks the eight blocked and five limited checklist items separately from hosted acceptance.
+- Progress intake ratings for prior activities and recorded limitations survive copying, saving and reopening. Validation uses the saved note type even when older drafts omit it from the JSON. Unanswered history and activities first added this visit stay in their original lists.
+- Older Progress notes with a missing baseline or newly difficult activity list remain readable. Intake copies, note edits and offline sync reject attempts to overwrite incomplete history with empty lists.
+- Re-evaluation drafts show the signed Evaluation baseline and latest signed Daily or Progress findings through the visit date separately from current findings. The comparison excludes prior intake answers and consent.
+- The isolated browser harness renews each editor’s session before its activity ticket expires, including after Playwright replaces a worker.
+- An early New Appointment click now waits for the clinic visit types before showing the form. Adding a patient keeps the same visit type selection.
+- Background sync acknowledgements preserve an open clinical note’s version and author. Saving a real edit marks it pending for sync again, and stale edits still conflict.
 
 ### Changed - Plan 22 strength and joint mobility
 
