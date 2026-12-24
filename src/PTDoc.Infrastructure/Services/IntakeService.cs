@@ -127,13 +127,16 @@ public sealed class IntakeService : IIntakeService
                 Daily = note.NoteType == NoteType.Daily ? new DailyQuestionnaireV1() : null,
                 Progress = note.NoteType == NoteType.ProgressNote ? new WorkspaceProgressNoteQuestionnaireV2
                 {
-                    Activities = ProgressActivityTracking.BaselineFrom(source, note.Id)
+                    Activities = ProgressActivityTracking.ForCurrentVisit(source, note.Id)
                 } : null,
                 Discharge = note.NoteType == NoteType.Discharge ? new WorkspaceDischargeV2() : null
             };
             if (draft.VisitQuestionnaire.Progress?.Activities is { } activities)
             {
-                var regions = activities.Baseline.Select(a => a.BodyPart).Append(source.Objective.PrimaryBodyPart)
+                var regions = activities.Baseline.Select(a => a.BodyPart)
+                    .Concat(source.ProgressQuestionnaire?.Activities?.NewlyDifficult?.Select(a => a.BodyPart) ?? [])
+                    .Concat(source.Subjective.FunctionalLimitations.Select(a => a.BodyPart))
+                    .Append(source.Objective.PrimaryBodyPart)
                     .Where(region => region != BodyPart.Other).Distinct();
                 if (_workspaceCatalogs is not null)
                     draft.VisitQuestionnaire.ActivityOptions = regions.SelectMany(region =>

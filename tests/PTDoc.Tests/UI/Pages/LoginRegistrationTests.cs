@@ -11,6 +11,20 @@ namespace PTDoc.Tests.UI.Pages;
 [Trait("Category", "CoreCi")]
 public sealed class LoginRegistrationTests : TestContext
 {
+    [Theory]
+    [InlineData("auth_rate_limited=1", "Too many sign-in attempts")]
+    [InlineData("error=1", "Invalid credentials")]
+    public void Login_ShowsTheReasonForTheFailedSignIn(string query, string expected)
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        RegisterServices(CreateUserService(Guid.NewGuid()).Object);
+        Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().NavigateTo($"/login?{query}");
+
+        var cut = RenderComponent<LoginPage>();
+
+        Assert.Contains(expected, cut.Find(".auth-alert").TextContent, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SignUp_TextInputEventsPopulateTheModelBeforeImmediateSubmission()
     {

@@ -15,6 +15,11 @@ public static class AppointmentTypeCatalog
         new(AppointmentType.Discharge, "Discharge", "Discharge")
     ];
 
+    public static bool MatchesReEvaluationIntent(AppointmentType appointmentType, NoteType noteType, bool isReEvaluation) =>
+        appointmentType == AppointmentType.ReEvaluation
+            ? noteType == NoteType.Evaluation && isReEvaluation
+            : !isReEvaluation;
+
     public static bool TryParse(string? value, out AppointmentType appointmentType)
     {
         var normalizedValue = Normalize(value);

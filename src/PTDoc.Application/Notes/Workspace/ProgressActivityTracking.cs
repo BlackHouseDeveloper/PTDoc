@@ -18,6 +18,12 @@ public sealed class ProgressActivityTrackingV1
     public List<ProgressActivityReference> NewlyDifficult { get; set; } = [];
 }
 
+public sealed class ProgressIntakeConflictException : InvalidOperationException
+{
+    public ProgressIntakeConflictException()
+        : base("The submitted activity history differs from this Progress note. Reload the latest draft and review the recorded activities before copying. No answers were replaced.") { }
+}
+
 public static class ProgressActivityTracking
 {
     public static ProgressActivityTrackingV1 Clone(ProgressActivityTrackingV1 value) =>
@@ -38,13 +44,77 @@ public static class ProgressActivityTracking
     private static string Key(BodyPart region, string category, string text) => "activity-v1-" +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{region}\n{category.Trim()}\n{text.Trim()}"))).ToLowerInvariant();
 
-    public static ProgressActivityTrackingV1 BaselineFrom(NoteWorkspaceV2Payload source, Guid? sourceNoteId)
+    public static ProgressActivityTrackingV1 BaselineFrom(NoteWorkspaceV2Payload source, Guid? sourceNoteId) =>
+        BuildBaseline(source, sourceNoteId, currentVisit: false);
+
+    public static ProgressActivityTrackingV1 ForCurrentVisit(NoteWorkspaceV2Payload source, Guid noteId) =>
+        BuildBaseline(source, noteId, currentVisit: true);
+
+    private static ProgressActivityTrackingV1 BuildBaseline(NoteWorkspaceV2Payload source, Guid? sourceNoteId, bool currentVisit)
     {
         var history = source.ProgressQuestionnaire?.Activities;
-        var baseline = (history?.Baseline ?? []).Concat(history?.NewlyDifficult ?? []).ToList();
-        baseline.AddRange(source.Subjective.FunctionalLimitations.Where(f => !string.IsNullOrWhiteSpace(f.Description))
-            .Select(f => RecordedActivity(f.BodyPart, f.Description, f.Category, sourceNoteId, source.SeedContext.SourceIntakeId, f.WordingVersion)));
+        // A draft can contain both carried-forward entries and this visit's additions.
+        // Filter by origin before deduplication so a current entry cannot hide prior history.
+        var additions = (history?.NewlyDifficult ?? []).Where(a => !currentVisit || a.SourceNoteId != sourceNoteId);
+        var baseline = (history?.Baseline ?? []).Concat(additions).ToList();
+        baseline.AddRange((source.Subjective?.FunctionalLimitations ?? []).Where(f => !string.IsNullOrWhiteSpace(f.Description))
+            .Select(f => RecordedActivity(f.BodyPart, f.Description, f.Category, sourceNoteId, source.SeedContext?.SourceIntakeId, f.WordingVersion)));
         return new() { Baseline = baseline.DistinctBy(a => a.Id).ToList() };
+    }
+
+    public static ProgressActivityTrackingV1 MergeReviewed(NoteWorkspaceV2Payload destination, Guid noteId,
+        WorkspaceProgressNoteQuestionnaireV2 reviewed, Guid? reviewedIntakeId = null)
+    {
+        var saved = RecordedHistory(destination.ProgressQuestionnaire?.Activities);
+        if (Validate(reviewed).Count != 0 ||
+            Validate(new() { Activities = saved, PercentImproved = destination.ProgressQuestionnaire?.PercentImproved }).Count != 0)
+            throw new ProgressIntakeConflictException();
+
+        var merged = saved ?? ForCurrentVisit(destination, noteId);
+        if (reviewed.Activities is not { } incoming) return merged;
+
+        // Older forms included this visit's new entries. Accept their presence in
+        // the snapshot, but only the current issuance rules authorize ratings.
+        var recorded = BaselineFrom(destination, noteId).Baseline;
+        if (merged.Baseline.Any(a => !incoming.Baseline.Contains(a)))
+            throw new ProgressIntakeConflictException();
+
+        var rated = incoming.ImprovedIds.Concat(incoming.SameIds).Concat(incoming.WorseIds).ToHashSet();
+        var repeatCopy = reviewedIntakeId.HasValue &&
+            destination.SeedContext is { Kind: WorkspaceSeedKind.IntakePrefill, FromLockedSubmittedIntake: true } seed &&
+            seed.SourceIntakeId == reviewedIntakeId;
+        foreach (var activity in incoming.Baseline)
+        {
+            if (recorded.Contains(activity)) continue;
+            // Copying changes the note's seed ID. Unrated functional limitations are
+            // regenerated from that seed, while the locked intake keeps the original ID.
+            if (!repeatCopy || rated.Contains(activity.Id) || activity.SourceNoteId != noteId ||
+                activity.SourceVersion != "recorded-limitation" ||
+                !recorded.Contains(activity with { SourceIntakeId = reviewedIntakeId }))
+                throw new ProgressIntakeConflictException();
+        }
+
+        // Only move a prior entry when it receives a rating. Unanswered history
+        // keeps its original location and this visit's selections stay separate.
+        foreach (var activity in ForCurrentVisit(destination, noteId).Baseline)
+        {
+            if (rated.Contains(activity.Id) && !merged.Baseline.Contains(activity))
+                merged.Baseline.Add(activity);
+        }
+        merged.NewlyDifficult.RemoveAll(a => a.SourceNoteId != noteId && rated.Contains(a.Id));
+        foreach (var id in rated)
+        {
+            if (!merged.Baseline.Any(a => a.Id == id)) throw new ProgressIntakeConflictException();
+            merged.ImprovedIds.Remove(id);
+            merged.SameIds.Remove(id);
+            merged.WorseIds.Remove(id);
+        }
+        merged.ImprovedIds.UnionWith(incoming.ImprovedIds);
+        merged.SameIds.UnionWith(incoming.SameIds);
+        merged.WorseIds.UnionWith(incoming.WorseIds);
+        merged.NewlyDifficult = merged.NewlyDifficult.Concat(incoming.NewlyDifficult)
+            .DistinctBy(a => a.Id).ToList();
+        return merged;
     }
 
     public static IReadOnlyList<string> Validate(WorkspaceProgressNoteQuestionnaireV2 questionnaire)
@@ -68,10 +138,18 @@ public static class ProgressActivityTracking
         return errors;
     }
 
-    // All supported write paths use this guard before replacing a saved workspace document.
-    public static void ValidateJsonWrite(string? previous, string? incoming)
+    // Issuance uses the persisted type, even when an older payload omits noteType.
+    // Only that same Progress note can authorize additions to its baseline.
+    public static void ValidateNoteWrite(ClinicalNote? note, string? incoming) =>
+        ValidateJsonWrite(note?.ContentJson, incoming, note?.NoteType == NoteType.ProgressNote ? note.Id : null);
+
+    public static void ValidateJsonWrite(string? previous, string? incoming) =>
+        ValidateJsonWrite(previous, incoming, null);
+
+    private static void ValidateJsonWrite(string? previous, string? incoming, Guid? noteId)
     {
         var before = Read(previous); var after = Read(incoming);
+        if (before is not null) before.Activities = RecordedHistory(before.Activities);
         if (before is not null && Validate(before).Count > 0)
             throw new InvalidOperationException("Reload this progress note with a compatible client before changing unsupported or incomplete history.");
         if (after is not null && Validate(after) is { Count: > 0 } errors)
@@ -82,8 +160,36 @@ public static class ProgressActivityTracking
             throw new InvalidOperationException("Reload this progress note with a compatible client before saving its activity history.");
         if (before?.Activities is { } old && after?.Activities is { } updated
             && (old.Baseline.Count != updated.Baseline?.Count || old.Baseline.Any(a => !updated.Baseline!.Contains(a))))
+        {
+            // Only a persisted note can authorize a larger baseline. Never derive it
+            // from client-supplied limitations, source IDs or change-state answers.
+            if (noteId.HasValue && updated.Baseline!.Count > old.Baseline.Count && old.Baseline.All(updated.Baseline.Contains))
+            {
+                try
+                {
+                    var source = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(previous!, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                    if (source is not null &&
+                        updated.Baseline.All(ForCurrentVisit(source, noteId.Value).Baseline.Contains))
+                        return;
+                }
+                catch (JsonException)
+                {
+                    throw new InvalidOperationException("Reload a compatible progress note before adding activity ratings.");
+                }
+            }
             throw new InvalidOperationException("Recorded progress activity history cannot be replaced. Reload the saved baseline.");
+        }
+    }
 
+    // Only collapse exact duplicates. Preserve null lists and conflicting
+    // versions of an ID so validation rejects incomplete or ambiguous history.
+    private static ProgressActivityTrackingV1? RecordedHistory(ProgressActivityTrackingV1? value)
+    {
+        if (value is null) return null;
+        var copy = Clone(value);
+        if (copy.Baseline is not null) copy.Baseline = copy.Baseline.Distinct().ToList();
+        if (copy.NewlyDifficult is not null) copy.NewlyDifficult = copy.NewlyDifficult.Distinct().ToList();
+        return copy;
     }
 
     private static WorkspaceProgressNoteQuestionnaireV2? Read(string? json)

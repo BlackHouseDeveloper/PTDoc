@@ -430,6 +430,117 @@ public sealed class EncounterIntakeIntegrationTests(PtDocApiFactory factory) : I
     }
 
     [Fact]
+    public async Task ReEvaluationComparison_WorkspaceClientRespectsVisitDateOverHttp()
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (patientId, baselineId, _) = await CreateFixtureAsync(client);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var baseline = (await db.ClinicalNotes.FindAsync(baselineId))!;
+        var visit = new DateTime(2026, 4, 12, 16, 0, 0, DateTimeKind.Utc);
+        baseline.DateOfService = visit.AddDays(-1);
+        baseline.SignedUtc = baseline.DateOfService;
+        var daily = new ClinicalNote
+        {
+            PatientId = patientId,
+            ClinicId = baseline.ClinicId,
+            NoteType = NoteType.Daily,
+            DateOfService = visit,
+            SignedUtc = visit,
+            ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+            {
+                NoteType = NoteType.Daily,
+                DailyTreatment = new() { ResponseToTreatment = "Synthetic response" }
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        };
+        db.ClinicalNotes.Add(daily);
+        await db.SaveChangesAsync();
+
+        var workspace = ActivatorUtilities.CreateInstance<PTDoc.UI.Services.NoteWorkspaceApiService>(scope.ServiceProvider, client);
+        var date = DateOnly.FromDateTime(visit);
+        var earlier = await workspace.GetReEvaluationComparisonAsync(patientId, date.AddDays(-1));
+        Assert.Equal(baselineId, earlier.Baseline!.NoteId);
+        Assert.Null(earlier.PriorStatus);
+        var current = await workspace.GetReEvaluationComparisonAsync(patientId, date);
+        Assert.Equal(daily.Id, current.PriorStatus!.NoteId);
+        Assert.Equal("Synthetic response", current.PriorStatus.TreatmentResponse);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReEvaluationAppointment_IssuesFreshFullIntakeAndLeavesStandaloneDraftAlone(bool workspace)
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (patientId, _, _) = await CreateFixtureAsync(client);
+        using var standalone = await client.PostAsJsonAsync($"/api/v1/intake/drafts/{patientId}", new EnsureIntakeDraftRequest());
+        Assert.Equal(HttpStatusCode.Created, standalone.StatusCode);
+        var original = (await standalone.Content.ReadFromJsonAsync<IntakeResponse>())!;
+        var visit = new Appointment
+        {
+            PatientId = patientId,
+            ClinicalId = Guid.NewGuid(),
+            Status = AppointmentStatus.CheckedIn,
+            AppointmentType = AppointmentType.ReEvaluation,
+            StartTimeUtc = DateTime.UtcNow,
+            EndTimeUtc = DateTime.UtcNow.AddMinutes(30)
+        };
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            visit.ClinicId = (await db.Patients.FindAsync(patientId))!.ClinicId;
+            db.Appointments.Add(visit);
+            await db.SaveChangesAsync();
+        }
+        Guid noteId;
+        if (workspace)
+        {
+            var request = new NoteWorkspaceV2SaveRequest
+            {
+                PatientId = patientId,
+                AppointmentId = visit.Id,
+                DateOfService = visit.StartTimeUtc,
+                NoteType = NoteType.Evaluation,
+                IsReEvaluation = true
+            };
+            using var saved = await client.PostAsJsonAsync("/api/v2/notes/workspace/", request);
+            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+            var note = (await saved.Content.ReadFromJsonAsync<NoteWorkspaceV2SaveResponse>())!.Workspace!;
+            Assert.True(note.IsReEvaluation);
+            noteId = note.NoteId;
+        }
+        else
+        {
+            var request = new CreateNoteRequest
+            {
+                PatientId = patientId,
+                AppointmentId = visit.Id,
+                DateOfService = visit.StartTimeUtc,
+                NoteType = NoteType.ProgressNote,
+                ContentJson = "{}",
+                CptCodesJson = "[]"
+            };
+            using var rejected = await client.PostAsJsonAsync("/api/v1/notes", request);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+            request.NoteType = NoteType.Evaluation;
+            request.IsReEvaluation = true;
+            using var created = await client.PostAsJsonAsync("/api/v1/notes", request);
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            noteId = (await created.Content.ReadFromJsonAsync<NoteOperationResponse>())!.Note!.Id;
+        }
+
+        var issued = await IssueAsync(client, patientId, noteId);
+        Assert.Equal(IntakeQuestionnaireDefinitions.EvaluationFullV1, issued.QuestionnaireDefinitionId);
+        Assert.True(issued.EncounterIsReEvaluation);
+        Assert.Equal(noteId, issued.EncounterNoteId);
+        Assert.NotEqual(original.Id, issued.Id);
+        var retained = (await client.GetFromJsonAsync<IntakeResponse>($"/api/v1/intake/{original.Id}"))!;
+        Assert.False(retained.Locked);
+        Assert.Equal(original.ResponseJson, retained.ResponseJson);
+        Assert.Equal(original.LastModifiedUtc, retained.LastModifiedUtc);
+    }
+
+    [Fact]
     public async Task StaffUpdates_RequireIssuedVersion_PreserveAssociation_AndRejectStaleSubmit()
     {
         using var client = factory.CreateClientWithRole(Roles.PT);
@@ -642,6 +753,109 @@ public sealed class EncounterIntakeIntegrationTests(PtDocApiFactory factory) : I
         Assert.Equal(originalNote, (await checkDb.ClinicalNotes.AsNoTracking().SingleAsync(n => n.Id == noteId)).ContentJson);
         Assert.Equal(email, (await checkDb.Patients.AsNoTracking().SingleAsync(p => p.Id == patientId)).Email);
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v2/notes/workspace/{patientId}/{Guid.NewGuid()}/intake-seed")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProgressVisit_RatingsForEveryIssuedSourceSurviveCopySaveAndReload(bool missingJsonNoteType)
+    {
+        using var client = factory.CreateClientWithRole(Roles.PT);
+        var (patientId, noteId, _) = await CreateFixtureAsync(client, NoteType.ProgressNote);
+        var previousId = Guid.NewGuid();
+        var walking = ProgressActivityTracking.RecordedActivity(BodyPart.Knee, "Walking", "Function", previousId);
+        var reaching = ProgressActivityTracking.RecordedActivity(BodyPart.Shoulder, "Reaching", "Function", previousId);
+        var stairs = ProgressActivityTracking.RecordedActivity(BodyPart.Knee, "Stairs", "Function", noteId);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var original = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.ProgressNote,
+            Subjective = new()
+            {
+                FunctionalLimitations =
+                [
+                    new() { BodyPart = BodyPart.Knee, Description = "Standing", Category = "Function" },
+                    new() { BodyPart = BodyPart.Knee, Description = "Squatting", Category = "Function" }
+                ]
+            },
+            ProgressQuestionnaire = new()
+            {
+                Activities = new()
+                {
+                    Baseline = [walking],
+                    SameIds = [walking.Id],
+                    NewlyDifficult = [reaching, reaching, stairs]
+                }
+            }
+        }, options);
+        if (missingJsonNoteType)
+        {
+            var legacy = JsonNode.Parse(original)!.AsObject();
+            Assert.True(legacy.Remove("noteType"));
+            original = legacy.ToJsonString();
+        }
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var note = (await db.ClinicalNotes.FindAsync(noteId))!;
+            note.ContentJson = original;
+            await db.SaveChangesAsync();
+        }
+
+        var issued = await IssueAsync(client, patientId, noteId);
+        var draft = JsonSerializer.Deserialize<IntakeResponseDraft>(issued.ResponseJson, options)!;
+        draft.VisitQuestionnaire!.CurrentPain = 3;
+        var answers = draft.VisitQuestionnaire.Progress!.Activities!;
+        var standing = Assert.Single(answers.Baseline, a => a.Description == "Standing");
+        var unanswered = Assert.Single(answers.Baseline, a => a.Description == "Squatting");
+        Assert.Equal(new[] { walking, reaching, standing, unanswered }, answers.Baseline);
+        answers.ImprovedIds.Add(walking.Id);
+        answers.SameIds.Add(reaching.Id);
+        answers.WorseIds.Add(standing.Id);
+        using var updated = await client.PutAsJsonAsync($"/api/v1/intake/{issued.Id}", new UpdateIntakeRequest
+        {
+            ExpectedLastModifiedUtc = issued.LastModifiedUtc,
+            ResponseJson = JsonSerializer.Serialize(draft, options),
+            Consents = """{"hipaaAcknowledged":true,"treatmentConsentAccepted":true,"termsOfServiceAccepted":true}"""
+        });
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        var saved = (await updated.Content.ReadFromJsonAsync<IntakeResponse>())!;
+        using var submitted = await client.PostAsJsonAsync($"/api/v1/intake/{issued.Id}/submit",
+            new SubmitIntakeRequest { ExpectedLastModifiedUtc = saved.LastModifiedUtc });
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+
+        var route = $"/api/v2/notes/workspace/{patientId}/{noteId}";
+        var current = (await client.GetFromJsonAsync<NoteWorkspaceV2LoadResponse>(route))!;
+        var seed = (await client.GetFromJsonAsync<NoteWorkspaceV2EvaluationSeedResponse>($"{route}/intake-seed"))!;
+        using var copied = await client.PostAsJsonAsync("/api/v2/notes/workspace/", new NoteWorkspaceV2SaveRequest
+        {
+            PatientId = patientId,
+            NoteId = noteId,
+            NoteType = NoteType.ProgressNote,
+            DateOfService = DateTime.UtcNow.Date,
+            ExpectedLastModifiedUtc = current.LastModifiedUtc,
+            Payload = seed.Payload
+        });
+        Assert.Equal(HttpStatusCode.OK, copied.StatusCode);
+        var reopened = (await client.GetFromJsonAsync<NoteWorkspaceV2LoadResponse>(route))!;
+        var result = reopened.Payload.ProgressQuestionnaire.Activities!;
+        Assert.Equal(new[] { walking, reaching, standing }, result.Baseline);
+        Assert.Equal(walking.Id, Assert.Single(result.ImprovedIds));
+        Assert.Equal(reaching.Id, Assert.Single(result.SameIds));
+        Assert.Equal(standing.Id, Assert.Single(result.WorseIds));
+        Assert.Equal(stairs, Assert.Single(result.NewlyDifficult));
+
+        // Re-copying the locked form must leave the unanswered limitation out of the rated baseline.
+        Assert.Equal(issued.Id, reopened.Payload.SeedContext.SourceIntakeId);
+        var repeated = (await client.GetFromJsonAsync<NoteWorkspaceV2EvaluationSeedResponse>($"{route}/intake-seed"))!;
+        Assert.Equal(result.Baseline, repeated.Payload.ProgressQuestionnaire.Activities!.Baseline);
+        Assert.Equal(stairs, Assert.Single(repeated.Payload.ProgressQuestionnaire.Activities.NewlyDifficult));
+        Assert.Contains(repeated.Payload.Subjective.FunctionalLimitations, f => f.Description == unanswered.Description);
+
+        result.Baseline[1] = reaching with { Description = "Altered" };
+        var persisted = new ClinicalNote { Id = noteId, NoteType = NoteType.ProgressNote, ContentJson = original };
+        Assert.Throws<InvalidOperationException>(() =>
+            ProgressActivityTracking.ValidateNoteWrite(persisted, JsonSerializer.Serialize(reopened.Payload, options)));
     }
 
     [Fact]

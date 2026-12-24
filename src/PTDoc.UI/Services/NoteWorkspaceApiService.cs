@@ -26,6 +26,14 @@ public sealed class NoteWorkspaceApiService(
     private readonly NoteWorkspacePayloadMapper _payloadMapper = new(intakeReferenceData, outcomeMeasureRegistry);
     private InterventionLibraryCatalog? _interventionLibraryCatalog;
 
+    public async Task<ReEvaluationComparison> GetReEvaluationComparisonAsync(
+        Guid patientId, DateOnly serviceDate, CancellationToken cancellationToken = default)
+    {
+        var route = FormattableString.Invariant($"/api/v2/notes/workspace/{patientId}/re-evaluation-comparison?serviceDate={serviceDate:yyyy-MM-dd}");
+        return await httpClient.GetFromJsonAsync<ReEvaluationComparison>(route, SerializerOptions, cancellationToken)
+            ?? throw new HttpRequestException("Signed comparison could not be loaded.");
+    }
+
     public async Task<NoteWorkspaceLoadResult> LoadAsync(
         Guid patientId,
         Guid noteId,
@@ -441,7 +449,7 @@ public sealed class NoteWorkspaceApiService(
         Guid noteId,
         CancellationToken cancellationToken = default)
     {
-        var response = await httpClient.PostAsync($"/api/v1/notes/{noteId}/export/pdf", content: null, cancellationToken);
+        using var response = await httpClient.PostAsync($"/api/v1/notes/{noteId}/export/pdf", content: null, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             return new NoteWorkspacePdfExportResult
@@ -455,14 +463,24 @@ public sealed class NoteWorkspaceApiService(
             ?? response.Content.Headers.ContentDisposition?.FileName?.Trim('"')
             ?? $"note-{noteId:N}.pdf";
 
-        var contentType = response.Content.Headers.ContentType?.MediaType ?? "application/pdf";
+        var contentType = response.Content.Headers.ContentType?.MediaType;
+        var content = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        if (!string.Equals(contentType, "application/pdf", StringComparison.OrdinalIgnoreCase) ||
+            !content.AsSpan().StartsWith("%PDF-"u8))
+        {
+            return new NoteWorkspacePdfExportResult
+            {
+                Success = false,
+                ErrorMessage = "The export did not return a PDF. Retry Export PDF."
+            };
+        }
 
         return new NoteWorkspacePdfExportResult
         {
             Success = true,
             FileName = fileName,
-            ContentType = contentType,
-            Content = await response.Content.ReadAsByteArrayAsync(cancellationToken)
+            ContentType = "application/pdf",
+            Content = content
         };
     }
 

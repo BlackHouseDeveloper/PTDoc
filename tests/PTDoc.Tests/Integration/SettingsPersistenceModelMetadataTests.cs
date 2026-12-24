@@ -498,6 +498,13 @@ public sealed class SettingsPersistenceModelMetadataTests
             linkedNote.Id,
             linkedPayment.Id);
         await DatabaseProviderSmokeTests.AssertExistingClinicSeedParityAsync(context, clinicId);
+        // SQLite must resolve the backfilled catalog with the same Guid parameters
+        // used for a new appointment, while preserving the existing visit's link.
+        var followUpId = await context.VisitTypes.AsNoTracking()
+            .Where(item => item.ClinicId == clinicId && item.Code == "follow-up")
+            .Select(item => item.Id)
+            .SingleAsync();
+        Assert.True(await context.VisitTypes.AnyAsync(item => item.ClinicId == clinicId && item.Id == followUpId));
         var legacyCompatibleAppointmentId = Guid.NewGuid();
         await InsertAppointmentAsync(
             connection,
@@ -509,6 +516,11 @@ public sealed class SettingsPersistenceModelMetadataTests
             existingEnd.AddHours(4),
             includeAuthorizedOverlap: false);
         await AssertAuthorizedOverlapDefaultsToFalseAsync(connection, legacyCompatibleAppointmentId);
+        Assert.Equal(1, await context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "Appointments" SET "VisitTypeId" = {followUpId}
+            WHERE "Id" = {legacyCompatibleAppointmentId} AND "ClinicId" = {clinicId};
+            """));
+        await AssertNoSqliteForeignKeyViolationsAsync(connection);
         await AssertOverlappingInsertRejectedAsync(
             connection,
             patientId,

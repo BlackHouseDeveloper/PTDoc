@@ -32,6 +32,7 @@ public sealed class InsurancePolicyDto
     public bool IsArchived { get; set; }
     public DateTime LastModifiedUtc { get; set; }
     public IReadOnlyList<InsuranceAuthorizationDto> Authorizations { get; set; } = [];
+    public IReadOnlyList<InsuranceAuthorizationDto> ArchivedAuthorizations { get; set; } = [];
 }
 
 public sealed class UpsertInsurancePolicyRequest

@@ -95,6 +95,23 @@ else
             </AuthorizeView>
         }
 
+        @if (_reEvaluationComparison is { } comparison)
+        {
+            <details class="note-workspace__intake-outcomes" data-testid="re-evaluation-comparison" open>
+                <summary>Signed history for comparison only</summary>
+                <div class="note-workspace__intake-outcome-content">
+                    <SignedVisitComparison Title="Evaluation baseline" Visit="@comparison.Baseline" />
+                    <SignedVisitComparison Title="Prior status" Visit="@comparison.PriorStatus" />
+                </div>
+            </details>
+        }
+        else if (_comparisonUnavailable)
+        {
+            <p class="note-workspace__alert note-workspace__alert--error" role="alert">
+                Signed history could not be loaded. Review the prior notes before finalizing this Re-evaluation.
+            </p>
+        }
+
         @if (_note.StructuredWorkspacePayload?.IntakeOutcomes is { } outcomes)
         {
             <details class="note-workspace__intake-outcomes">
@@ -390,7 +407,11 @@ else
                 <NoteTypeContainer NoteType="@_note.NoteType"
                                    NoteTypeChanged="HandleNoteTypeChanged"
                                    NoteTypes="@AvailableNoteTypes"
-                                   Disabled="@(IsWorkspaceReadOnly || _hasEncounterIntake || AvailableNoteTypes.Count <= 1)" />
+                                   Disabled="@(IsWorkspaceReadOnly || _note.IsReEvaluation || _hasEncounterIntake || AvailableNoteTypes.Count <= 1)" />
+                @if (_note.IsReEvaluation)
+                {
+                    <p role="status">Re-evaluation · Enter current findings using this visit’s full intake and fresh consent.</p>
+                }
                 @if (_hasEncounterIntake)
                 {
                     <p role="status">Note type is locked because an intake has been issued for this visit.</p>
@@ -579,7 +600,7 @@ else
                                         IsRegeneratingGoals="@_isRegeneratingGoals"
                                         IsSubmitting="@_isSubmittingNote"
                                         CanSubmit="@CanSubmitCurrentNote"
-                                        CanExportPdf="@CanExportPdf"
+                                        CanExportPdf="@(CanExportPdf && !_exportingPdf)"
                                         CanRegenerateSummary="@CanRegenerateReviewSummary"
                                         RegenerateSummaryDisabledReason="@ReviewSummaryDisabledReason"
                                         IsPendingClinicalSummary="@HasPendingClinicalSummary"
@@ -661,6 +682,7 @@ else
     [Parameter, SupplyParameterFromQuery(Name = "noteType")] public string? RequestedNoteType { get; set; }
     [Parameter, SupplyParameterFromQuery(Name = "appointmentId")] public string? RequestedAppointmentId { get; set; }
     [Parameter, SupplyParameterFromQuery(Name = "dateOfService")] public string? RequestedDateOfService { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "isReEvaluation")] public bool RequestedReEvaluation { get; set; }
     [Parameter, SupplyParameterFromQuery(Name = "allowEvaluationFallback")] public bool RequestedAllowEvaluationFallback { get; set; }
 
     [Parameter, EditorRequired] public string PatientId { get; set; } = string.Empty;
@@ -719,6 +741,8 @@ else
     private Guid? _patientGuid;
     private Guid? _sourceAppointmentId;
     private string? _initialLoadError;
+    private ReEvaluationComparison? _reEvaluationComparison;
+    private bool _comparisonUnavailable;
     private string? _workspaceNotice;
     private string? _statusMessage;
     private string _statusTone = "info";
@@ -1005,6 +1029,8 @@ else
     {
         _isInitialLoading = true;
         _initialLoadError = null;
+        _reEvaluationComparison = null;
+        _comparisonUnavailable = false;
         _workspaceNotice = null;
         ClearValidationDetails();
         ClearStatusMessage();
@@ -1044,7 +1070,7 @@ else
             }
             else
             {
-                var autoStartedEvaluation = await TryStartSeededEvaluationNoteAsync();
+                var autoStartedEvaluation = !_note.IsReEvaluation && await TryStartSeededEvaluationNoteAsync();
                 if (!autoStartedEvaluation)
                 {
                     if (IsEvaluationNoteType(_note.NoteType))
@@ -1059,6 +1085,25 @@ else
                             await TryStartSeededEvaluationNoteFromAppointmentDailyAsync();
                         }
                     }
+                }
+            }
+
+            if (_disposed || route != (PatientId, NoteId)) return;
+            if (_note.IsReEvaluation && IsEvaluationNoteType(_note.NoteType) && _note.Status == NoteStatus.Draft)
+            {
+                // This comparison stays outside the editable payload, including
+                // when the clinician copies this encounter's submitted intake.
+                try
+                {
+                    var comparison = await NoteWorkspaceService.GetReEvaluationComparisonAsync(
+                        _patientGuid.Value, DateOnly.FromDateTime(_dateOfService));
+                    if (_disposed || route != (PatientId, NoteId)) return;
+                    _reEvaluationComparison = comparison;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+                {
+                    if (_disposed || route != (PatientId, NoteId)) return;
+                    _comparisonUnavailable = true;
                 }
             }
 
@@ -1098,7 +1143,8 @@ else
             PatientName = string.Empty,
             PatientDob = null,
             NoteType = ResolveInitialNoteType(),
-            IsReEvaluation = false,
+            IsReEvaluation = !routeNoteId.HasValue && !IsPtaUser && RequestedReEvaluation &&
+                ResolveRequestedAppointmentId().HasValue && IsEvaluationNoteType(ResolveInitialNoteType()),
             Mode = routeNoteId.HasValue ? NoteMode.Existing : NoteMode.New,
             ActiveSection = SoapSection.Subjective,
             SaveState = NoteSaveState.Unsaved,
@@ -1378,7 +1424,7 @@ else
 
     private async Task HandleNoteTypeChanged(string value)
     {
-        if (!CanEditCurrentDraft || _hasEncounterIntake)
+        if (!CanEditCurrentDraft || _hasEncounterIntake || _note.IsReEvaluation)
         {
             return;
         }
@@ -1398,7 +1444,7 @@ else
 
     private async Task ApplyNoteTypeChangedCoreAsync(string value)
     {
-        if (_hasEncounterIntake) return;
+        if (_hasEncounterIntake || _note.IsReEvaluation) return;
         var shouldTryEvaluationSeed = _note.Mode == NoteMode.New
             && !_note.NoteId.HasValue
             && !_note.IsDirty
@@ -1853,8 +1899,11 @@ else
         }
     }
 
+    private bool _exportingPdf;
+
     private async Task HandleExportPdfAsync()
     {
+        if (_exportingPdf) return;
         if (!CanExportPdf)
         {
             SetStatusMessage("Your role does not have permission to export note PDFs.", "error", showToast: true, toastTitle: "PDF export unavailable");
@@ -1869,16 +1918,27 @@ else
 
         try
         {
-            var result = await NoteWorkspaceService.ExportPdfAsync(_note.NoteId.Value);
+            _exportingPdf = true;
+            var noteId = _note.NoteId.Value;
+            var result = await NoteWorkspaceService.ExportPdfAsync(noteId);
+            if (_disposed || _note.NoteId != noteId) return;
             if (!result.Success)
             {
                 SetStatusMessage(result.ErrorMessage ?? "Unable to export the note as PDF.", "error", showToast: true, toastTitle: "PDF export failed");
                 return;
             }
 
-            var base64 = Convert.ToBase64String(result.Content);
-            await JS.InvokeVoidAsync("open", $"data:{result.ContentType};base64,{base64}", "_blank");
-            SetStatusMessage("PDF export opened in a new browser tab.", "success", showToast: true, toastTitle: "PDF export ready");
+            await using var module = await JS.InvokeAsync<IJSObjectReference>(
+                "import", "./_content/PTDoc.UI/js/export-preview.js");
+            if (_disposed || _note.NoteId != noteId) return;
+            using var stream = new DotNetStreamReference(new MemoryStream(result.Content, writable: false));
+            await module.InvokeVoidAsync("downloadStreamFile", "PTDoc-note.pdf", "application/pdf", stream);
+            SetStatusMessage("PDF download requested. Check your browser’s downloads.", "success", showToast: true, toastTitle: "PDF export");
+        }
+        catch (JSException)
+        {
+            SetStatusMessage("The browser could not start the PDF download. Check download permissions and retry Export PDF.",
+                "error", showToast: true, toastTitle: "PDF export failed");
         }
         catch (Exception ex)
         {
@@ -1888,6 +1948,10 @@ else
                 _note.NoteType,
                 _note.NoteId.HasValue);
             SetStatusMessage(GetUserFacingMessage(ex, "Unable to export the note as PDF."), "error", showToast: true, toastTitle: "PDF export failed");
+        }
+        finally
+        {
+            _exportingPdf = false;
         }
     }
 
@@ -2540,6 +2604,7 @@ else
         if (!_patientGuid.HasValue
             || _hasAppliedEvaluationSeed
             || _hasAttemptedEvaluationSeed
+            || _note.IsReEvaluation
             || _note.Mode != NoteMode.New
             || _note.NoteId.HasValue
             || _note.IsDirty
@@ -2612,6 +2677,7 @@ else
         if (!_patientGuid.HasValue
             || _hasAppliedEvaluationSeed
             || _hasAttemptedEvaluationSeed
+            || _note.IsReEvaluation
             || _note.Mode != NoteMode.New
             || _note.NoteId.HasValue
             || _note.IsDirty
@@ -2717,7 +2783,8 @@ else
             if (_disposed || _note.NoteId != noteId || _lastModifiedUtc != version || _note.IsDirty || !CanPersistDraft) return;
             if (!result.Success || !result.HasSeed)
             {
-                SetStatusMessage(result.ErrorMessage ?? "No completed intake is available for this visit.", "info");
+                SetStatusMessage(result.ErrorMessage ?? "No completed intake is available for this visit.",
+                    result.Success ? "info" : "error");
                 return;
             }
             _pendingEncounterSeed = result;
@@ -2754,7 +2821,7 @@ else
         if (IsProgressNote) _note.ProgressSubjective = payload.ProgressSubjective;
         if (IsDischargeNote) _note.DischargeSubjective = payload.DischargeSubjective;
         MarkUnsaved();
-        SetStatusMessage("Reviewed intake answers copied into this draft's subjective section. Review the body region and existing findings before signing.", "success");
+        SetStatusMessage("Reviewed intake answers copied into this draft. Wait for the save confirmation before leaving.", "info");
         return Task.CompletedTask;
     }
 

@@ -5,9 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { startFaultProxy } from './fault-proxy.mjs';
+import { createLiveSessionProvider } from './live-sessions.mjs';
 import {
   allocateUniqueLoopbackPorts,
   createDisposableDatabase,
+  liveRunOptions,
   removeDisposableDirectory,
   startProcess,
   stopProcess,
@@ -18,8 +20,7 @@ import {
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const qaRoot = path.resolve(currentDirectory, '..');
 const repoRoot = path.resolve(qaRoot, '..', '..');
-const sessionBoundary = process.argv.includes('--session-boundary');
-const playwrightArgs = process.argv.slice(2).filter(argument => argument !== '--session-boundary');
+const { buildConfiguration, hostArgs, sessionBoundary, playwrightArgs } = liveRunOptions(process.argv.slice(2));
 const sourceDatabase = path.resolve(repoRoot, process.env.PTDOC_LIVE_SOURCE_DB ?? 'src/PTDoc.Api/PTDoc.db');
 const timestamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 const runId = process.env.PTDOC_UI_QA_LIVE_RUN_ID ?? `localhost-unblock-${timestamp}`;
@@ -34,6 +35,7 @@ let exitCode = 1;
 try {
   requireCredentials();
   await mkdir(artifactDirectory, { recursive: true });
+  console.log(`Local API and Web (${buildConfiguration}, no build). Evidence in ${artifactDirectory}`);
   await copyFile(
     path.join(repoRoot, 'docs/BRANCH_LIVE_VERIFICATION_CHECKLIST.md'),
     path.join(artifactDirectory, 'BRANCH_LIVE_VERIFICATION_RESULTS.md'));
@@ -47,7 +49,7 @@ try {
   const sourceMetadata = readSourceMetadata();
 
   apiProcess = startProcess('dotnet', [
-    'run', '--no-build', '--project', 'src/PTDoc.Api', '--urls', apiOrigin
+    ...hostArgs, '--project', 'src/PTDoc.Api', '--urls', apiOrigin
   ], {
     cwd: repoRoot,
     env: {
@@ -65,14 +67,21 @@ try {
   });
   await waitForHttp(`${apiOrigin}/health/live`, { process: apiProcess });
 
+  const fixtureEnv = {
+    ...process.env,
+    PTDOC_UI_QA_ADMIN_USERNAME: process.env.PTDOC_UI_QA_ADMIN_USERNAME ?? process.env.PTDOC_UI_QA_USERNAME ?? 'testuser',
+    PTDOC_UI_QA_PT_USERNAME: process.env.PTDOC_UI_QA_PT_USERNAME ?? 'amorgan',
+    PTDOC_UI_QA_PTA_USERNAME: process.env.PTDOC_UI_QA_PTA_USERNAME ?? 'rlopez'
+  };
   faultProxy = await startFaultProxy({
     upstream: apiOrigin,
     port: proxyPort,
+    getSession: sessionBoundary ? undefined : createLiveSessionProvider(webOrigin, fixtureEnv),
     nonce: randomUUID()
   });
 
   webProcess = startProcess('dotnet', [
-    'run', '--no-build', '--project', 'src/PTDoc.Web', '--urls', webOrigin
+    ...hostArgs, '--project', 'src/PTDoc.Web', '--urls', webOrigin
   ], {
     cwd: repoRoot,
     env: {
@@ -96,6 +105,7 @@ try {
     workingTreeEntryCount: sourceMetadata.workingTreeEntryCount,
     uncommittedDiffHash: sourceMetadata.uncommittedDiffHash,
     environment: 'Development',
+    buildConfiguration,
     database: 'Disposable SQLite copy',
     databaseProvider: 'SQLite',
     operatingSystem: `${process.platform} ${os.release()} ${process.arch}`,
@@ -115,12 +125,11 @@ try {
   ], {
     cwd: qaRoot,
     env: {
-      ...process.env,
+      ...fixtureEnv,
       PTDOC_WEB_BASE_URL: webOrigin,
-      PTDOC_UI_QA_USERNAME: process.env.PTDOC_UI_QA_ADMIN_USERNAME ?? process.env.PTDOC_UI_QA_USERNAME ?? 'testuser',
-      PTDOC_UI_QA_ADMIN_USERNAME: process.env.PTDOC_UI_QA_ADMIN_USERNAME ?? process.env.PTDOC_UI_QA_USERNAME ?? 'testuser',
-      PTDOC_UI_QA_PT_USERNAME: process.env.PTDOC_UI_QA_PT_USERNAME ?? 'amorgan',
-      PTDOC_UI_QA_PTA_USERNAME: process.env.PTDOC_UI_QA_PTA_USERNAME ?? 'rlopez',
+      PTDOC_UI_QA_USERNAME: fixtureEnv.PTDOC_UI_QA_ADMIN_USERNAME,
+      PTDOC_UI_QA_STORAGE_STATE: '',
+      PTDOC_UI_QA_LOCAL_SESSIONS: sessionBoundary ? '' : 'true',
       PTDOC_UI_QA_LIVE_RUN_ID: runId,
       PTDOC_UI_QA_ARTIFACT_DIR: artifactDirectory,
       PTDOC_UI_QA_FAULT_PROXY_CONTROL_URL: faultProxy.controlUrl,
@@ -132,7 +141,8 @@ try {
   const result = await playwright.completion;
   await playwright.writeSanitizedLog();
   exitCode = result.code ?? 1;
-  await writeEvidenceIndex(artifactDirectory, runId);
+  await writeEvidenceIndex(artifactDirectory, runId, exitCode);
+  console.log(`Playwright exited with code ${exitCode}. See playwright.log and EVIDENCE_INDEX.md in the evidence directory.`);
 } catch (error) {
   await mkdir(artifactDirectory, { recursive: true });
   await writeFile(path.join(artifactDirectory, 'HARNESS_ERROR.txt'), `${error.message}\n`, 'utf8');

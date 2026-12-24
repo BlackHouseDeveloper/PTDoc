@@ -67,7 +67,8 @@ Seeded beta patient fixtures:
 - Review dashboard workflow cards, notifications, and recently edited plan-of-care content.
 - Open Appointments and inspect day/week schedule readability.
 - Open an appointment detail, edit appointment type where available, and verify visit-note actions are understandable.
-- Start or enter a visit note from an appointment and confirm the route lands on the intended note.
+- Start or enter a visit note from an appointment and confirm the route lands on the intended note. A new Re-evaluation must start an Evaluation with the Re-evaluation flag, its own full intake and fresh consent. An existing linked note keeps its original type and content.
+- Follow the [Beta 35 case register](client-review/beta-35-remediation.md) for the release comparison, approved historical fixtures, outstanding cases, physical accessibility evidence for Web and the separate native startup gate.
 - Open Patients, search seeded fixtures, and create a new draft note from a patient profile.
 - Complete an Evaluation note with subjective, objective, assessment, and plan content.
 - Enter a unique exact value in Additional functional limitations, save, refresh, and confirm the exact value persists. Restore the original value, save, and confirm cleanup after a second refresh.

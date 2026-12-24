@@ -1,4 +1,4 @@
-@using System.Collections.Immutable
+@using PTDoc.UI.Components.Intake.Models
 @using PTDoc.Application.Outcomes
 
 <section class="intake-card" data-testid="patient-outcome-choices">
@@ -19,7 +19,7 @@
         {
             var definition = choice.Definition;
             var response = Response(choice);
-            <div class="intake-card__questionnaire @(response?.Selected == true ? "intake-card__questionnaire--selected" : string.Empty)" @key="definition.InstrumentId">
+            <div class="intake-card__questionnaire @(response?.Selected == true ? "intake-card__questionnaire--selected" : string.Empty)" @key="(definition.InstrumentId, definition.Version)">
                 <label class="intake-card__toggle">
                     <input type="checkbox" disabled="@IsReadOnly" checked="@(response?.Selected == true)"
                            data-instrument="@definition.InstrumentId" @onchange="e => SelectAsync(choice, e.Value is true)" />
@@ -39,12 +39,12 @@
                                 {
                                     <input class="form-control" type="number" min="@item.Minimum" max="@item.Maximum" step="any"
                                            disabled="@IsReadOnly" data-outcome-item="@($"{definition.InstrumentId}:{item.Id}")"
-                                           value="@AnswerValue(answer)" @onchange="e => AnswerAsync(choice, item, e.Value?.ToString())" />
+                                           @bind:get="AnswerValue(answer)" @bind:set="(string? value) => AnswerAsync(choice, item, value)" />
                                 }
                                 else
                                 {
                                     <select class="form-select" disabled="@IsReadOnly" data-outcome-item="@($"{definition.InstrumentId}:{item.Id}")"
-                                            value="@AnswerValue(answer)" @onchange="e => AnswerAsync(choice, item, e.Value?.ToString())">
+                                            @bind:get="AnswerValue(answer)" @bind:set="(string? value) => AnswerAsync(choice, item, value)">
                                         <option value="">Choose an answer</option>
                                         @foreach (var option in item.Options)
                                         { <option value="@option.Id">@option.Label</option> }
@@ -77,7 +77,7 @@
 
 @code {
     [Parameter] public IntakePatientOutcomes? Value { get; set; }
-    [Parameter] public EventCallback<IntakePatientOutcomes> ValueChanged { get; set; }
+    [Parameter] public EventCallback<PatientOutcomeEdit> OnEdit { get; set; }
     [Parameter] public bool IsReadOnly { get; set; }
     private PatientOutcomeResponse? Response(PatientOutcomeQuestionnaire choice) => Value?.Responses.FirstOrDefault(r =>
         r.InstrumentId == choice.Definition.InstrumentId && r.DefinitionVersion == choice.Definition.Version);
@@ -87,13 +87,12 @@
         : answer?.OptionId ?? answer?.NumericValue?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
     private Task SelectAsync(PatientOutcomeQuestionnaire choice, bool selected)
     {
-        var response = Response(choice) ?? new PatientOutcomeResponse(choice.Definition.InstrumentId, choice.Definition.Version, []);
-        return ReplaceAsync(response with { Selected = selected });
+        return IsReadOnly ? Task.CompletedTask : OnEdit.InvokeAsync(
+            new PatientOutcomeEdit(choice.Definition.InstrumentId, choice.Definition.Version, Selected: selected));
     }
     private Task AnswerAsync(PatientOutcomeQuestionnaire choice, OutcomeItem item, string? value)
     {
-        var response = Response(choice)!;
-        var answers = (response.Answers.IsDefault ? [] : response.Answers).Where(a => a.ItemId != item.Id).ToList();
+        if (IsReadOnly) return Task.CompletedTask;
         OutcomeAnswer answer;
         if (value == "not-applicable") answer = new(item.Id, OutcomeAnswerState.NotApplicable);
         else if (string.IsNullOrEmpty(value)) answer = new(item.Id, OutcomeAnswerState.Unanswered);
@@ -101,15 +100,7 @@
         else if (decimal.TryParse(value, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var number))
             answer = new(item.Id, OutcomeAnswerState.Answered, NumericValue: number);
         else return Task.CompletedTask;
-        answers.Add(answer);
-        return ReplaceAsync(response with { Answers = answers.ToImmutableArray(), Result = null });
-    }
-    private Task ReplaceAsync(PatientOutcomeResponse response)
-    {
-        if (IsReadOnly || Value is null) return Task.CompletedTask;
-        var copy = new IntakePatientOutcomes { Version = Value.Version, SelectionPolicy = Value.SelectionPolicy,
-            RecordedRegions = Value.RecordedRegions.ToList(), Choices = Value.Choices.ToList(),
-            Responses = Value.Responses.Where(r => r.InstrumentId != response.InstrumentId).Append(response).ToList() };
-        return ValueChanged.InvokeAsync(copy);
+        return OnEdit.InvokeAsync(new PatientOutcomeEdit(
+            choice.Definition.InstrumentId, choice.Definition.Version, Answer: answer));
     }
 }

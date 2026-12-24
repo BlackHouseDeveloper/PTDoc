@@ -8,7 +8,7 @@
     <div class="appointment-detail-modal__overlay"
          @onclick="HandleOverlayClick"
          @onclick:stopPropagation="false">
-        <div class="appointment-detail-modal__container"
+        <div id="@modalId" class="appointment-detail-modal__container"
              @onclick:stopPropagation="true"
              role="dialog"
              aria-labelledby="appointment-detail-title"
@@ -306,8 +306,8 @@
             {
                 await modalModule.InvokeVoidAsync("lockBodyScroll");
                 await modalModule.InvokeVoidAsync("registerEscapeHandler", modalId, dotNetRef);
-                await closeButtonRef.FocusAsync();
                 modalAccessibilityActive = true;
+                await closeButtonRef.FocusAsync();
             }
             catch (Exception ex)
             {
@@ -334,10 +334,7 @@
 
     private Task Close() => IsOpenChanged.InvokeAsync(false);
 
-    private void HandleOverlayClick()
-    {
-        _ = Close();
-    }
+    private Task HandleOverlayClick() => Close();
 
     private Task HandleActionRequested(string actionName) =>
         OnActionRequested.HasDelegate

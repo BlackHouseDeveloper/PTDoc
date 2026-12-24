@@ -32,12 +32,17 @@ the Roles heading assertion rejects a storage state for an unauthorized role.
 
 ## Isolated Branch Live-Unblock Harness
 
-The `branch-live-unblock` suite is a serial localhost verification harness for the
+The `branch-live-unblock` suite is a single-worker localhost verification harness for the
 fixture- and failure-dependent checks in `docs/BRANCH_LIVE_VERIFICATION_CHECKLIST.md`.
-It never uses an existing localhost host or the tracked database. The runner:
+Independent scenarios continue after a failure. Fault rules are cleared between
+tests. The runner starts its own local hosts and uses a disposable database.
 
 - copies `src/PTDoc.Api/PTDoc.db` into a temporary directory;
 - allocates isolated loopback ports for API, fault proxy, and Web;
+- signs in the PT and two independent Admin editors on demand. The runner keeps
+  local sessions in memory across worker restarts and replaces them after 11
+  minutes of reuse, before the Web inactivity deadline.
+  The separate session-boundary suite uses fresh Web sign-ins for each case;
 - uses the existing Development null email/SMS senders and communication diagnostics;
 - forwards Web API traffic through a nonce-protected, route-allowlisted fault proxy;
 - writes sanitized evidence under `output/playwright/branch-live-verification/`;
@@ -55,6 +60,13 @@ local PIN out of band and run:
 ```bash
 PTDOC_UI_QA_PIN=<local-seeded-pin> npm run test:branch-live-unblock -- --headed
 ```
+
+The runner uses prebuilt Debug binaries by default. If the passing build used
+`-c Release`, add `--release` after the npm separator to select the Release
+binaries for both API and Web. Both still run locally in Development. The
+runner prints the evidence directory and records the configuration in
+`RUN_METADATA.json`. Check `playwright.log` for test counts and
+`EVIDENCE_INDEX.md` for blocked cases even when Playwright exits successfully.
 
 Optional role overrides use the existing `PTDOC_UI_QA_ADMIN_USERNAME`,
 `PTDOC_UI_QA_PT_USERNAME`, and `PTDOC_UI_QA_PTA_USERNAME` variables. The runner

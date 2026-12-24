@@ -1,7 +1,11 @@
 using System.Net;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Moq;
+using PTDoc.Application.Auth;
 
 namespace PTDoc.Tests.Integration;
 
@@ -50,6 +54,32 @@ public sealed class WebStaticAssetIntegrationTests
         var contentType = response.Content.Headers.ContentType?.MediaType;
         Assert.False(string.IsNullOrWhiteSpace(contentType));
         Assert.Contains(expectedContentType, contentType, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("Development")]
+    [InlineData("Beta")]
+    public async Task OnlyBlazorPages_AllowSameOriginCircuitDisconnect(string environmentName)
+    {
+        await using var factory = new PTDocWebFactory(environmentName);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            BaseAddress = new Uri("https://localhost")
+        });
+
+        const string restricted = "camera=(), microphone=(), geolocation=(), payment=()";
+        using var login = await client.GetAsync("/login");
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        Assert.Contains("_framework/blazor.web.js", await login.Content.ReadAsStringAsync());
+        Assert.Equal(restricted + ", unload=(self)", Assert.Single(login.Headers.GetValues("Permissions-Policy")));
+
+        foreach (var path in new[] { "/health/live", "/_content/PTDoc.UI/authorize-net-host.html", "/_content/PTDoc.UI/js/theme.js" })
+        {
+            using var response = await client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(restricted, Assert.Single(response.Headers.GetValues("Permissions-Policy")));
+        }
     }
 
     [Fact]
@@ -112,6 +142,8 @@ public sealed class WebStaticAssetIntegrationTests
         {
             builder.UseEnvironment(environmentName);
             builder.UseContentRoot(webContentRoot);
+            // Rendering the login document must not contact an external signup API.
+            builder.ConfigureTestServices(services => services.AddSingleton(Mock.Of<IUserService>()));
 
             if (publishedWebRoot is not null)
             {

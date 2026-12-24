@@ -90,6 +90,7 @@ public class AuthorizationCoverageTests(PtDocApiFactory factory) : IClassFixture
     [Theory]
     [InlineData("/api/v1/intake/patient/{patientId:guid}/note/{noteId:guid}", AuthorizationPolicies.IntakeRead, null)]
     [InlineData("/api/v2/notes/workspace/{patientId:guid}/{noteId:guid}/intake-seed", AuthorizationPolicies.NoteRead, AuthorizationPolicies.IntakeRead)]
+    [InlineData("/api/v2/notes/workspace/{patientId:guid}/re-evaluation-comparison", AuthorizationPolicies.NoteRead, null)]
     public void EncounterIntakeInventory_MatchesLiveEndpointPolicies(string route, string primary, string? additional)
     {
         using var client = factory.CreateClient();
@@ -517,6 +518,7 @@ public class AuthorizationCoverageTests(PtDocApiFactory factory) : IClassFixture
 
         // ── Typed note workspace v2 (Notes/NoteWorkspaceV2Endpoints.cs) ──────
         new("GET", "/api/v2/notes/workspace/{patientId:guid}/{noteId:guid}/intake-seed", AuthorizationPolicies.NoteRead, AdditionalRequiredPolicy: AuthorizationPolicies.IntakeRead),
+        new("GET", "/api/v2/notes/workspace/{patientId:guid}/re-evaluation-comparison", AuthorizationPolicies.NoteRead),
         new("GET",  "/api/v2/notes/workspace/{patientId:guid}/{noteId:guid}", AuthorizationPolicies.NoteRead),
         new("POST", "/api/v2/notes/workspace/", AuthorizationPolicies.NoteWrite),
         new("GET",  "/api/v2/notes/workspace/catalogs/body-regions/{bodyPart}", AuthorizationPolicies.ClinicalStaff),

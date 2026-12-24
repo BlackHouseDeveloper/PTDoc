@@ -1851,7 +1851,7 @@ public static class DatabaseSeeder
         var noteType = appointment.AppointmentType switch
         {
             AppointmentType.InitialEvaluation => NoteType.Evaluation,
-            AppointmentType.ReEvaluation => NoteType.ProgressNote,
+            AppointmentType.ReEvaluation => NoteType.Evaluation,
             AppointmentType.Discharge => NoteType.Discharge,
             _ => NoteType.Daily
         };
@@ -1890,7 +1890,7 @@ public static class DatabaseSeeder
             PatientId = patient.Id,
             AppointmentId = appointment.Id,
             NoteType = noteType,
-            IsReEvaluation = false,
+            IsReEvaluation = appointment.AppointmentType == AppointmentType.ReEvaluation,
             NoteStatus = NoteStatus.Draft,
             TherapistNpi = BuildTherapistNpi(clinician.Id),
             TotalTreatmentMinutes = noteType == NoteType.Evaluation ? 60 : 38,

@@ -2621,7 +2621,7 @@ public class SyncEngine : ISyncEngine
                         ?? TryGetString(root, "ContentJson")
                         ?? existing.ContentJson;
                     DailyQuestionnaireDefinition.ValidateJsonWrite(existing.ContentJson, updatedContentJson);
-                    PTDoc.Application.Notes.Workspace.ProgressActivityTracking.ValidateJsonWrite(existing.ContentJson, updatedContentJson);
+                    ProgressActivityTracking.ValidateNoteWrite(existing, updatedContentJson);
                     var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(_context, existing, updatedContentJson, cancellationToken);
                     ObjectiveMetricDimensions.EnsureValidJsonRevision(existing.ContentJson, updatedContentJson, savedGrades);
                     var normalizedContentJson = NoteWriteService.NormalizeContentJson(

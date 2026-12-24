@@ -173,7 +173,7 @@
                         <button type="button" class="btn intake-page__secondary-action intake-page__save-partial" disabled="@IsInteractionLocked"
                                 data-testid="intake-save-partial" @onclick="SavePartialDraftAsync">Save draft</button>
                     }
-                    <fieldset class="intake-page__fieldset" disabled="@IsInteractionLocked">
+                    <fieldset @key="State" class="intake-page__fieldset" disabled="@IsInteractionLocked">
                         @if (IsShortVisit && State.CurrentStep != IntakeStep.Review && State.VisitQuestionnaire is { } visit)
                         {
                             <div class="intake-page__visit">
@@ -183,7 +183,7 @@
                             @if (State.QuestionnaireDefinitionId != IntakeQuestionnaireDefinitions.DailyV1)
                             {
                                 <IntakeSectionHeading Section="IntakeReviewTarget.OutcomeMeasures" FocusRequested="@(_reviewFocusTarget == IntakeReviewTarget.OutcomeMeasures)">Outcome Measures</IntakeSectionHeading>
-                                <PatientOutcomeFields Value="@State.PatientOutcomes" ValueChanged="HandleOutcomesChangedAsync" IsReadOnly="@(!CanEditDraft)" />
+                                <PatientOutcomeFields Value="@State.PatientOutcomes" OnEdit="HandleOutcomesChangedAsync" IsReadOnly="@(!CanEditDraft)" />
                             }
                             <IntakeFooterActions PrimaryText="Review answers" PrimaryTestId="intake-review-answers" OnPrimary="HandleVisitContinueAsync" />
                             </div>
@@ -206,7 +206,7 @@
                                                      ShowOutcomeMeasureRecommendations="@CanViewOutcomeMeasureRecommendations" />
                                     break;
                                 case IntakeStep.OutcomeMeasures:
-                                    <OutcomeMeasuresStep FocusRequested="@(_reviewFocusTarget == IntakeReviewTarget.OutcomeMeasures)" State="@State"
+                                    <OutcomeMeasuresStep OnOutcomeEdit="HandleOutcomesChangedAsync" FocusRequested="@(_reviewFocusTarget == IntakeReviewTarget.OutcomeMeasures)" State="@State"
                                                          OnBack="HandleBackAsync"
                                                          OnContinue="HandleOutcomeMeasuresContinueAsync"
                                                          OnStateChanged="HandleStateChangedAsync" />
@@ -270,6 +270,7 @@
     private bool _canMarkIntakeReviewed;
     private bool _isLoadingDraft;
     private bool _isSavingDraft;
+    private long _editRevision;
     private bool _profileReloadRequired;
     private bool _isMarkingReviewed;
     private string? _validationMessage;
@@ -526,9 +527,12 @@
         }
     }
 
-    private Task HandleOutcomesChangedAsync(PTDoc.Application.Outcomes.IntakePatientOutcomes answers)
+    private Task HandleOutcomesChangedAsync(PatientOutcomeEdit edit)
     {
-        State.PatientOutcomes = answers;
+        if (!CanEditDraft || State.IsSubmitting || State.PatientOutcomes is not { } current) return Task.CompletedTask;
+        var updated = edit.Apply(current);
+        if (ReferenceEquals(updated, current)) return Task.CompletedTask;
+        State.PatientOutcomes = updated;
         return HandleStateChangedAsync();
     }
 
@@ -536,8 +540,7 @@
     {
         if (!CanEditDraft) return Task.CompletedTask;
         State.VisitQuestionnaire = answers;
-        State.IsDirty = true;
-        return Task.CompletedTask;
+        return HandleStateChangedAsync();
     }
 
     private async Task HandleVisitContinueAsync()
@@ -600,7 +603,6 @@
         {
             _isSavingDraft = true;
             await PersistDraftAsync();
-            if (IsCurrentIntakeOperation(savingState, generation)) savingState.IsDirty = false;
         }
         catch (HttpRequestException ex)
         {
@@ -698,6 +700,7 @@
             return;
         }
 
+        if (IsInteractionLocked) return;
         var consentPacket = BuildConsentPacket(State);
         var consentCompleteness = IntakeConsentJson.EvaluateConsentCompleteness(consentPacket);
 
@@ -776,12 +779,21 @@
     {
         var savingState = State;
         var generation = _loadGeneration;
-        var draft = ToPersistenceDraft();
-        await IntakeService.SaveDraftAsync(draft);
-        if (!IsCurrentIntakeOperation(savingState, generation)) return;
-        savingState.IntakeId = draft.IntakeId;
-        savingState.LastModifiedUtc = draft.LastModifiedUtc;
-        savingState.PatientOutcomes = draft.PatientOutcomes;
+        // A queued event can arrive after the save has started. Keep the
+        // acknowledged version but never replace a newer local answer set.
+        while (IsCurrentIntakeOperation(savingState, generation))
+        {
+            var revision = _editRevision;
+            var draft = ToPersistenceDraft();
+            await IntakeService.SaveDraftAsync(draft);
+            if (!IsCurrentIntakeOperation(savingState, generation)) return;
+            savingState.IntakeId = draft.IntakeId;
+            savingState.LastModifiedUtc = draft.LastModifiedUtc;
+            if (_editRevision != revision) continue;
+            savingState.PatientOutcomes = draft.PatientOutcomes;
+            savingState.IsDirty = false;
+            return;
+        }
     }
 
     private bool IsCurrentIntakeOperation(IntakeWizardState state, long generation)
@@ -879,6 +891,7 @@
             return Task.CompletedTask;
         }
 
+        _editRevision++;
         State.IsDirty = true;
         return Task.CompletedTask;
     }
@@ -959,7 +972,7 @@
     {
         var savingState = State;
         await SaveDraftIfPossibleAsync();
-        if (ReferenceEquals(State, savingState) && !savingState.IsDirty)
+        if (ReferenceEquals(State, savingState) && !_isSavingDraft && !savingState.IsDirty)
             ToastService.ShowSuccess("Your draft answers are saved. You can return to finish later.", "Draft saved");
     }
 
@@ -979,7 +992,6 @@
             await PersistDraftAsync();
             if (IsCurrentIntakeOperation(savingState, generation))
             {
-                savingState.IsDirty = false;
                 _validationMessage = null;
             }
         }

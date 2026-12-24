@@ -82,6 +82,51 @@ public sealed class EncounterIntakeConcurrencyTests
     }
 
     [Fact]
+    public async Task ClinicalNoteSyncAcknowledgement_PreservesOpenDraft_AndRealEditsStillConflict()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options;
+        await using var setup = new ApplicationDbContext(options);
+        await setup.Database.EnsureCreatedAsync();
+        var patient = new Patient { FirstName = "Synthetic", LastName = "Sync" };
+        var note = new ClinicalNote
+        {
+            PatientId = patient.Id,
+            NoteType = NoteType.Evaluation,
+            LastModifiedUtc = DateTime.UtcNow.AddDays(-1),
+            ModifiedByUserId = Guid.NewGuid(),
+            SyncState = SyncState.Pending
+        };
+        setup.AddRange(patient, note);
+        await setup.SaveChangesAsync();
+
+        var identity = new Mock<IIdentityContextAccessor>();
+        identity.Setup(value => value.GetCurrentUserId()).Returns(Guid.NewGuid());
+        var tracked = new DbContextOptionsBuilder<ApplicationDbContext>(options)
+            .AddInterceptors(new SyncMetadataInterceptor(identity.Object)).Options;
+        await using var editor = new ApplicationDbContext(tracked);
+        var draft = await editor.ClinicalNotes.SingleAsync();
+        await using var worker = new ApplicationDbContext(tracked);
+        var engine = new SyncEngine(worker, NullLogger<SyncEngine>.Instance);
+        await engine.EnqueueAsync("ClinicalNote", note.Id, SyncOperation.Update);
+        await engine.PushAsync();
+        var synced = await worker.ClinicalNotes.AsNoTracking().SingleAsync();
+        Assert.Equal(SyncState.Synced, synced.SyncState);
+        Assert.Equal(draft.LastModifiedUtc, synced.LastModifiedUtc);
+        Assert.Equal(draft.ModifiedByUserId, synced.ModifiedByUserId);
+
+        draft.ContentJson = """{"objective":{"metrics":[]}}""";
+        await editor.SaveChangesAsync();
+        var edited = await editor.ClinicalNotes.AsNoTracking().SingleAsync();
+        Assert.Equal(SyncState.Pending, edited.SyncState);
+        Assert.True(edited.LastModifiedUtc > synced.LastModifiedUtc);
+        Assert.Equal(draft.ContentJson, edited.ContentJson);
+        note.ContentJson = """{"stale":true}""";
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => setup.SaveChangesAsync());
+    }
+
+    [Fact]
     public async Task ProductionSyncAcknowledgement_PreservesAnswerVersion_WhileAnswerEditsAdvanceIt()
     {
         var identity = new Mock<IIdentityContextAccessor>();

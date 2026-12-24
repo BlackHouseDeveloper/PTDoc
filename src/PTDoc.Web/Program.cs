@@ -13,6 +13,7 @@ using PTDoc.Web.Auth;
 using PTDoc.Web.Services;
 
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Endpoints;
 using Microsoft.AspNetCore.Components.Server;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -237,14 +238,14 @@ app.UseHttpsRedirection();
 
 // Sprint G: Apply security headers to all Web responses.
 // Must run before UseStaticFiles so static-file and redirect responses also include the headers.
+const string webPermissionsPolicy = "camera=(), microphone=(), geolocation=(), payment=()";
 app.Use(async (context, next) =>
 {
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
     // SAMEORIGIN allows embedding within the same site (needed for Blazor Server SSR)
     context.Response.Headers["X-Frame-Options"] = "SAMEORIGIN";
     context.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
-    context.Response.Headers["Permissions-Policy"] =
-        "camera=(), microphone=(), geolocation=(), payment=()";
+    context.Response.Headers["Permissions-Policy"] = webPermissionsPolicy;
     await next();
 });
 
@@ -257,6 +258,20 @@ app.Use(async (context, next) =>
     {
         context.Response.StatusCode = StatusCodes.Status404NotFound;
         return;
+    }
+
+    // Blazor 8 registers its circuit disconnect beacon on unload. Remove this
+    // same-origin opt-in once the framework no longer uses that event.
+    if (context.GetEndpoint()?.Metadata.GetMetadata<RootComponentMetadata>()?.Type == typeof(PTDoc.Web.Components.App))
+    {
+        context.Response.OnStarting(() =>
+        {
+            if (context.Response.ContentType?.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                context.Response.Headers["Permissions-Policy"] = webPermissionsPolicy + ", unload=(self)";
+            }
+            return Task.CompletedTask;
+        });
     }
 
     await next();
@@ -445,6 +460,11 @@ app.MapPost("/auth/login", async (HttpContext httpContext, IHttpClientFactory ht
 
     using (authResponse)
     {
+        if (authResponse.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            return Results.Redirect(LoginFailureRedirect("auth_rate_limited=1"));
+        }
+
         if (authResponse.StatusCode == HttpStatusCode.Forbidden)
         {
             var errorResponse = await authResponse.Content.ReadFromJsonAsync<WebAuthErrorResponse>(cancellationToken: httpContext.RequestAborted);
