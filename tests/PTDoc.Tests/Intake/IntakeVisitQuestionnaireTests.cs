@@ -37,6 +37,47 @@ public sealed class IntakeVisitQuestionnaireTests
     }
 
     [Fact]
+    public void ProgressIntake_RepeatCopyOnlyToleratesTheChangedSeedOfAnUnansweredLimitation()
+    {
+        var noteId = Guid.NewGuid();
+        var intakeId = Guid.NewGuid();
+        var note = new NoteWorkspaceV2Payload
+        {
+            NoteType = NoteType.ProgressNote,
+            SeedContext = new() { SourceIntakeId = Guid.NewGuid() },
+            Subjective = new()
+            {
+                FunctionalLimitations = [new() { BodyPart = BodyPart.Knee, Description = "Standing", Category = "Function" }]
+            },
+            ProgressQuestionnaire = new() { Activities = new() }
+        };
+        var issued = ProgressActivityTracking.ForCurrentVisit(note, noteId);
+        var original = Assert.Single(issued.Baseline);
+        var reviewed = new WorkspaceProgressNoteQuestionnaireV2 { Activities = issued };
+        note.SeedContext = new()
+        {
+            Kind = WorkspaceSeedKind.IntakePrefill,
+            FromLockedSubmittedIntake = true,
+            SourceIntakeId = intakeId
+        };
+
+        Assert.Empty(ProgressActivityTracking.MergeReviewed(note, noteId, reviewed, intakeId).Baseline);
+        Assert.Equal(original, Assert.Single(issued.Baseline));
+        Assert.Throws<ProgressIntakeConflictException>(() =>
+            ProgressActivityTracking.MergeReviewed(note, noteId, reviewed, Guid.NewGuid()));
+        issued.Baseline[0] = original with { SourceNoteId = Guid.NewGuid() };
+        Assert.Throws<ProgressIntakeConflictException>(() =>
+            ProgressActivityTracking.MergeReviewed(note, noteId, reviewed, intakeId));
+        issued.Baseline[0] = original with { WordingVersion = "changed" };
+        Assert.Throws<ProgressIntakeConflictException>(() =>
+            ProgressActivityTracking.MergeReviewed(note, noteId, reviewed, intakeId));
+        issued.Baseline[0] = original;
+        issued.ImprovedIds.Add(original.Id);
+        Assert.Throws<ProgressIntakeConflictException>(() =>
+            ProgressActivityTracking.MergeReviewed(note, noteId, reviewed, intakeId));
+    }
+
+    [Fact]
     public void ProgressIntake_SeparatesCurrentAdditionsFromEarlierHistoryAndRecordedLimitations()
     {
         var noteId = Guid.NewGuid();

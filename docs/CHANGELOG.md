@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Background sync acknowledgements preserve an open clinical note’s version and author. Saving a real edit marks it pending for sync again, and stale edits still conflict.
 - Re-evaluation comparison reads now record the user, patient, available clinic, signed note IDs and UTC access time in the audit log without copying clinical text.
 - Saving an insurance policy keeps newly archived and previously archived referrals and authorizations visible in the history panel without reloading the chart.
+- Clinicians can save a Re-evaluation draft before intake is complete. Signing requires this visit’s submitted full intake with active HIPAA acknowledgement, treatment consent and final patient attestation.
+- Copying the same submitted Progress intake again after saving preserves unanswered functional limitations without adding them to the rated activities.
 
 ### Changed - Plan 22 strength and joint mobility
 

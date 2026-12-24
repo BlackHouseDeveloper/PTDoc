@@ -772,7 +772,11 @@ public sealed class EncounterIntakeIntegrationTests(PtDocApiFactory factory) : I
             NoteType = NoteType.ProgressNote,
             Subjective = new()
             {
-                FunctionalLimitations = [new() { BodyPart = BodyPart.Knee, Description = "Standing", Category = "Function" }]
+                FunctionalLimitations =
+                [
+                    new() { BodyPart = BodyPart.Knee, Description = "Standing", Category = "Function" },
+                    new() { BodyPart = BodyPart.Knee, Description = "Squatting", Category = "Function" }
+                ]
             },
             ProgressQuestionnaire = new()
             {
@@ -803,7 +807,8 @@ public sealed class EncounterIntakeIntegrationTests(PtDocApiFactory factory) : I
         draft.VisitQuestionnaire!.CurrentPain = 3;
         var answers = draft.VisitQuestionnaire.Progress!.Activities!;
         var standing = Assert.Single(answers.Baseline, a => a.Description == "Standing");
-        Assert.Equal(new[] { walking, reaching, standing }, answers.Baseline);
+        var unanswered = Assert.Single(answers.Baseline, a => a.Description == "Squatting");
+        Assert.Equal(new[] { walking, reaching, standing, unanswered }, answers.Baseline);
         answers.ImprovedIds.Add(walking.Id);
         answers.SameIds.Add(reaching.Id);
         answers.WorseIds.Add(standing.Id);
@@ -834,11 +839,18 @@ public sealed class EncounterIntakeIntegrationTests(PtDocApiFactory factory) : I
         Assert.Equal(HttpStatusCode.OK, copied.StatusCode);
         var reopened = (await client.GetFromJsonAsync<NoteWorkspaceV2LoadResponse>(route))!;
         var result = reopened.Payload.ProgressQuestionnaire.Activities!;
-        Assert.Equal(answers.Baseline, result.Baseline);
+        Assert.Equal(new[] { walking, reaching, standing }, result.Baseline);
         Assert.Equal(walking.Id, Assert.Single(result.ImprovedIds));
         Assert.Equal(reaching.Id, Assert.Single(result.SameIds));
         Assert.Equal(standing.Id, Assert.Single(result.WorseIds));
         Assert.Equal(stairs, Assert.Single(result.NewlyDifficult));
+
+        // Re-copying the locked form must leave the unanswered limitation out of the rated baseline.
+        Assert.Equal(issued.Id, reopened.Payload.SeedContext.SourceIntakeId);
+        var repeated = (await client.GetFromJsonAsync<NoteWorkspaceV2EvaluationSeedResponse>($"{route}/intake-seed"))!;
+        Assert.Equal(result.Baseline, repeated.Payload.ProgressQuestionnaire.Activities!.Baseline);
+        Assert.Equal(stairs, Assert.Single(repeated.Payload.ProgressQuestionnaire.Activities.NewlyDifficult));
+        Assert.Contains(repeated.Payload.Subjective.FunctionalLimitations, f => f.Description == unanswered.Description);
 
         result.Baseline[1] = reaching with { Description = "Altered" };
         var persisted = new ClinicalNote { Id = noteId, NoteType = NoteType.ProgressNote, ContentJson = original };

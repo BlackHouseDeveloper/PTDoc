@@ -63,7 +63,7 @@ public static class ProgressActivityTracking
     }
 
     public static ProgressActivityTrackingV1 MergeReviewed(NoteWorkspaceV2Payload destination, Guid noteId,
-        WorkspaceProgressNoteQuestionnaireV2 reviewed)
+        WorkspaceProgressNoteQuestionnaireV2 reviewed, Guid? reviewedIntakeId = null)
     {
         var saved = RecordedHistory(destination.ProgressQuestionnaire?.Activities);
         if (Validate(reviewed).Count != 0 ||
@@ -76,13 +76,26 @@ public static class ProgressActivityTracking
         // Older forms included this visit's new entries. Accept their presence in
         // the snapshot, but only the current issuance rules authorize ratings.
         var recorded = BaselineFrom(destination, noteId).Baseline;
-        if (merged.Baseline.Any(a => !incoming.Baseline.Contains(a)) ||
-            incoming.Baseline.Any(a => !recorded.Contains(a)))
+        if (merged.Baseline.Any(a => !incoming.Baseline.Contains(a)))
             throw new ProgressIntakeConflictException();
+
+        var rated = incoming.ImprovedIds.Concat(incoming.SameIds).Concat(incoming.WorseIds).ToHashSet();
+        var repeatCopy = reviewedIntakeId.HasValue &&
+            destination.SeedContext is { Kind: WorkspaceSeedKind.IntakePrefill, FromLockedSubmittedIntake: true } seed &&
+            seed.SourceIntakeId == reviewedIntakeId;
+        foreach (var activity in incoming.Baseline)
+        {
+            if (recorded.Contains(activity)) continue;
+            // Copying changes the note's seed ID. Unrated functional limitations are
+            // regenerated from that seed, while the locked intake keeps the original ID.
+            if (!repeatCopy || rated.Contains(activity.Id) || activity.SourceNoteId != noteId ||
+                activity.SourceVersion != "recorded-limitation" ||
+                !recorded.Contains(activity with { SourceIntakeId = reviewedIntakeId }))
+                throw new ProgressIntakeConflictException();
+        }
 
         // Only move a prior entry when it receives a rating. Unanswered history
         // keeps its original location and this visit's selections stay separate.
-        var rated = incoming.ImprovedIds.Concat(incoming.SameIds).Concat(incoming.WorseIds).ToHashSet();
         foreach (var activity in ForCurrentVisit(destination, noteId).Baseline)
         {
             if (rated.Contains(activity.Id) && !merged.Baseline.Contains(activity))

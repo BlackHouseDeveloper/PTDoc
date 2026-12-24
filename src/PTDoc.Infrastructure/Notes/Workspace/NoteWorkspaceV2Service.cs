@@ -107,7 +107,7 @@ public sealed class NoteWorkspaceV2Service(
             {
                 var destination = payload.ProgressQuestionnaire;
                 var reviewed = answers.Progress!;
-                reviewed.Activities = ProgressActivityTracking.MergeReviewed(payload, note.Id, reviewed);
+                reviewed.Activities = ProgressActivityTracking.MergeReviewed(payload, note.Id, reviewed, intake.Id);
                 reviewed.SetbackDetails = destination?.SetbackDetails;
                 reviewed.PercentImproved ??= destination?.PercentImproved;
                 payload.ProgressQuestionnaire = reviewed;
