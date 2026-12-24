@@ -671,8 +671,11 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         var patient = new Patient { ClinicId = Guid.NewGuid(), FirstName = "Synthetic", LastName = "Audit" };
         var baseline = new ClinicalNote
         {
-            PatientId = patient.Id, ClinicId = patient.ClinicId, NoteType = NoteType.Evaluation,
-            NoteStatus = NoteStatus.Signed, DateOfService = DateTime.UtcNow
+            PatientId = patient.Id,
+            ClinicId = patient.ClinicId,
+            NoteType = NoteType.Evaluation,
+            NoteStatus = NoteStatus.Signed,
+            DateOfService = DateTime.UtcNow
         };
         _context.AddRange(patient, baseline);
         await _context.SaveChangesAsync();

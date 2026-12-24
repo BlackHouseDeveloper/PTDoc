@@ -18,7 +18,8 @@ public sealed record PatientOutcomeEdit(string InstrumentId, string DefinitionVe
         if (Selected is bool selected)
         {
             response = (response ?? new PatientOutcomeResponse(InstrumentId, DefinitionVersion, []))
-                with { Selected = selected, Result = null };
+                with
+            { Selected = selected, Result = null };
         }
         else if (Answer is { } answer && response is { Selected: true } &&
             definition.Items.Any(item => item.Id == answer.ItemId))
