@@ -218,7 +218,8 @@ public sealed class DatabaseSeederQaFixtureTests : IDisposable
             intakeBodyPartMapper,
             intakeDraftCanonicalizer,
             carryForwardService,
-            catalogs);
+            catalogs,
+            auditService);
     }
 
     private sealed class SeederIdentityContextAccessor : IIdentityContextAccessor

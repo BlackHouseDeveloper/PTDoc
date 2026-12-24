@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Moq;
 using System.Collections.Immutable;
 using System.Text.Json;
 using PTDoc.Application.Compliance;
@@ -40,14 +41,15 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         _service = CreateService(_context);
     }
 
-    private static NoteWorkspaceV2Service CreateService(ApplicationDbContext context, string role = Roles.PT)
+    private static NoteWorkspaceV2Service CreateService(ApplicationDbContext context, string role = Roles.PT,
+        IAuditService? auditService = null)
     {
         var registry = new OutcomeMeasureRegistry();
         var intakeReferenceData = new IntakeReferenceDataCatalogService();
         var intakeBodyPartMapper = new IntakeBodyPartMapper(intakeReferenceData);
         var intakeDraftCanonicalizer = new IntakeDraftCanonicalizer(registry, intakeBodyPartMapper, intakeReferenceData);
         var catalogs = new WorkspaceReferenceCatalogService(registry);
-        var auditService = new AuditService(context);
+        auditService ??= new AuditService(context);
         var rulesEngine = new RulesEngine(context, auditService);
         var validationService = new NoteSaveValidationService(context, rulesEngine, catalogs);
         var carryForwardService = new CarryForwardService(context);
@@ -65,7 +67,8 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
             intakeBodyPartMapper,
             intakeDraftCanonicalizer,
             carryForwardService,
-            catalogs);
+            catalogs,
+            auditService);
     }
 
 
@@ -626,6 +629,7 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         await _context.SaveChangesAsync();
         _context.ChangeTracker.Clear();
 
+        var beforeRead = DateTime.UtcNow;
         var result = await _service.GetReEvaluationComparisonAsync(patient.Id, DateOnly.FromDateTime(visit));
         Assert.NotNull(result);
         Assert.Equal(baseline.Id, result.Baseline!.NoteId);
@@ -639,10 +643,48 @@ public sealed class NoteWorkspaceV2ServiceTests : IDisposable
         Assert.DoesNotContain("Intake", JsonSerializer.Serialize(result));
         Assert.Empty(_context.ChangeTracker.Entries<ClinicalNote>());
 
+        var audit = await _context.AuditLogs.AsNoTracking().SingleAsync(a => a.EventType == "ReEvaluationComparisonViewed");
+        Assert.Equal(new TestIdentityContextAccessor().GetCurrentUserId(), audit.UserId);
+        Assert.Equal(nameof(Patient), audit.EntityType);
+        Assert.Equal(patient.Id, audit.EntityId);
+        Assert.InRange(audit.TimestampUtc, beforeRead, DateTime.UtcNow);
+        using var metadata = JsonDocument.Parse(audit.MetadataJson);
+        Assert.Equal(new[] { "ClinicId", "NoteIds" },
+            metadata.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(name => name));
+        Assert.Equal(patient.ClinicId, metadata.RootElement.GetProperty("ClinicId").GetGuid());
+        Assert.Equal(new[] { baseline.Id, prior.Id },
+            metadata.RootElement.GetProperty("NoteIds").EnumerateArray().Select(id => id.GetGuid()));
+
         var atBaseline = await _service.GetReEvaluationComparisonAsync(patient.Id, DateOnly.FromDateTime(baseline.DateOfService));
         Assert.Equal(baseline.Id, atBaseline!.Baseline!.NoteId);
         Assert.Null(atBaseline.PriorStatus);
         Assert.Null(await _service.GetReEvaluationComparisonAsync(Guid.NewGuid(), DateOnly.FromDateTime(visit)));
+        var second = await _context.AuditLogs.AsNoTracking()
+            .SingleAsync(a => a.EventType == "ReEvaluationComparisonViewed" && a.Id != audit.Id);
+        using var baselineMetadata = JsonDocument.Parse(second.MetadataJson);
+        Assert.Equal(baseline.Id, Assert.Single(baselineMetadata.RootElement.GetProperty("NoteIds").EnumerateArray()).GetGuid());
+    }
+
+    [Fact]
+    public async Task ReEvaluationComparison_DoesNotReturnSignedHistoryWhenAuditFails()
+    {
+        var patient = new Patient { ClinicId = Guid.NewGuid(), FirstName = "Synthetic", LastName = "Audit" };
+        var baseline = new ClinicalNote
+        {
+            PatientId = patient.Id, ClinicId = patient.ClinicId, NoteType = NoteType.Evaluation,
+            NoteStatus = NoteStatus.Signed, DateOfService = DateTime.UtcNow
+        };
+        _context.AddRange(patient, baseline);
+        await _context.SaveChangesAsync();
+        var audit = new Mock<IAuditService>();
+        var failure = new DbUpdateException("Audit unavailable");
+        audit.Setup(a => a.LogRuleEvaluationAsync(It.IsAny<AuditEvent>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+        var service = CreateService(_context, auditService: audit.Object);
+
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() =>
+            service.GetReEvaluationComparisonAsync(patient.Id, DateOnly.FromDateTime(baseline.DateOfService)));
+        Assert.Same(failure, error);
     }
 
     [Fact]

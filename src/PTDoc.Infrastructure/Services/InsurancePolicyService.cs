@@ -31,16 +31,15 @@ public sealed class InsurancePolicyService(
         }
         var rows = await query
             .OrderBy(p => p.CoveragePriority).ThenByDescending(p => p.EffectiveStartDate).ToListAsync(cancellationToken);
-        return rows.Select(policy =>
-        {
-            var result = Map(policy);
-            if (includeArchived)
-            {
-                result.ArchivedAuthorizations = policy.Authorizations.Where(a => a.IsArchived)
-                    .OrderByDescending(a => a.LastModifiedUtc).Select(Map).ToList();
-            }
-            return result;
-        }).ToList();
+        return rows.Select(policy => includeArchived ? MapWithHistory(policy) : Map(policy)).ToList();
+    }
+
+    private static InsurancePolicyDto MapWithHistory(PatientInsurancePolicy policy)
+    {
+        var result = Map(policy);
+        result.ArchivedAuthorizations = policy.Authorizations.Where(a => a.IsArchived)
+            .OrderByDescending(a => a.LastModifiedUtc).Select(Map).ToList();
+        return result;
     }
 
     public async Task<InsurancePolicyDto> UpsertPolicyAsync(Guid patientId, Guid? policyId, UpsertInsurancePolicyRequest request, CancellationToken cancellationToken)
@@ -148,7 +147,7 @@ public sealed class InsurancePolicyService(
         // EF commits the policy and all edited children in one transaction. Existing
         // concurrency tokens protect every updated row against racing writers.
         await db.SaveChangesAsync(cancellationToken);
-        return Map(policy);
+        return MapWithHistory(policy);
     }
 
     private static void ValidateAnnotations(object request)

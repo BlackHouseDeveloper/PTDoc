@@ -31,7 +31,7 @@ public sealed class NoteWorkspaceV2Service(
     IIntakeDraftCanonicalizer intakeDraftCanonicalizer,
     ICarryForwardService carryForwardService,
     IWorkspaceReferenceCatalogService workspaceCatalogs,
-    IAuditService? auditService = null,
+    IAuditService auditService,
     IOverrideService? overrideService = null,
     INoteTemplateAdministrationService? noteTemplates = null) : INoteWorkspaceV2Service
 {
@@ -217,9 +217,24 @@ public sealed class NoteWorkspaceV2Service(
         var start = DateTime.SpecifyKind(baseline?.DateOfService.Date ?? DateTime.MinValue, DateTimeKind.Utc);
         var prior = await signed.FirstOrDefaultAsync(n => n.DateOfService >= start &&
             (n.NoteType == NoteType.Daily || n.NoteType == NoteType.ProgressNote), cancellationToken);
-        return new ReEvaluationComparison(
+        var comparison = new ReEvaluationComparison(
             await SummarizeAsync(baseline, cancellationToken),
             await SummarizeAsync(prior, cancellationToken));
+        var access = new AuditEvent
+        {
+            EventType = "ReEvaluationComparisonViewed",
+            UserId = identityContext.GetCurrentUserId(),
+            EntityType = nameof(Patient),
+            EntityId = patientId,
+            Metadata = new()
+            {
+                ["NoteIds"] = new[] { baseline, prior }.OfType<ClinicalNote>().Select(note => note.Id).ToArray()
+            }
+        };
+        if ((patient.ClinicId ?? tenantContext.GetCurrentClinicId()) is Guid clinicId)
+            access.Metadata["ClinicId"] = clinicId;
+        await auditService.LogRuleEvaluationAsync(access, cancellationToken);
+        return comparison;
     }
 
     private async Task<SignedVisitSummary?> SummarizeAsync(ClinicalNote? note, CancellationToken cancellationToken)
@@ -322,12 +337,9 @@ public sealed class NoteWorkspaceV2Service(
 
         if (note is not null && note.IsFinalized)
         {
-            if (auditService is not null)
-            {
-                await auditService.LogRuleEvaluationAsync(
-                    AuditEvent.EditBlockedSignedNote(note.Id, identityContext.TryGetCurrentUserId(), "NoteWorkspaceV2Service.SaveAsync"),
-                    cancellationToken);
-            }
+            await auditService.LogRuleEvaluationAsync(
+                AuditEvent.EditBlockedSignedNote(note.Id, identityContext.TryGetCurrentUserId(), "NoteWorkspaceV2Service.SaveAsync"),
+                cancellationToken);
 
             throw new InvalidOperationException("Signed notes cannot be modified. Create addendum.");
         }
@@ -525,12 +537,9 @@ public sealed class NoteWorkspaceV2Service(
 
         if (OverrideWorkflow.RequiresHardStopAudit(validation) && validation.RuleType.HasValue)
         {
-            if (auditService is not null)
-            {
-                await auditService.LogRuleEvaluationAsync(
-                    AuditEvent.HardStopTriggered(noteId, validation.RuleType.Value, currentUserId),
-                    cancellationToken);
-            }
+            await auditService.LogRuleEvaluationAsync(
+                AuditEvent.HardStopTriggered(noteId, validation.RuleType.Value, currentUserId),
+                cancellationToken);
 
             return saveResponse;
         }

@@ -15,8 +15,11 @@ namespace PTDoc.Tests.Insurance;
 [Trait("Category", "CoreCi")]
 public sealed class InsuranceWorkflowSqliteTests
 {
-    [Fact]
-    public async Task ExistingPolicy_InsertsNewChildAndArchivesSelectedEntryWithoutRewritingEvidence()
+    [Theory]
+    [InlineData(InsuranceAuthorizationType.Authorization)]
+    [InlineData(InsuranceAuthorizationType.Referral)]
+    public async Task ExistingPolicy_InsertsNewChildAndArchivesSelectedEntryWithoutRewritingEvidence(
+        InsuranceAuthorizationType archivedType)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -39,16 +42,26 @@ public sealed class InsuranceWorkflowSqliteTests
             Policy = new() { CarrierDisplayName = "Original Carrier", PayerType = InsurancePayerType.Commercial },
             TotalVisitLimit = 20,
             VisitLimitType = "visits",
-            Authorizations = [new() { Values = new() { ReferenceNumber = "AUTH-1", UsedUnits = 3 } }]
+            Authorizations = [new() { Values = new() { AuthorizationType = archivedType, ReferenceNumber = "AUTH-1", UsedUnits = 3 } }]
         }, default);
         var child = Assert.Single(policy.Authorizations);
-        await service.SaveWorkflowAsync(patient.Id, policy.Id, new()
+        var updated = await service.SaveWorkflowAsync(patient.Id, policy.Id, new()
         {
             Policy = new() { CarrierDisplayName = "Updated", ExpectedLastModifiedUtc = policy.LastModifiedUtc },
             Authorizations = [
                 new() { Id = child.Id, Archive = true, Values = new() { ExpectedLastModifiedUtc = child.LastModifiedUtc } },
                 new() { Values = new() { ReferenceNumber = "NEW-REF", AuthorizationType = InsuranceAuthorizationType.Referral } }]
         }, default);
+        Assert.Equal("NEW-REF", Assert.Single(updated.Authorizations).ReferenceNumber);
+        Assert.Equal(child.Id, Assert.Single(updated.ArchivedAuthorizations).Id);
+
+        db.ChangeTracker.Clear();
+        var resaved = await service.SaveWorkflowAsync(patient.Id, policy.Id, new()
+        {
+            Policy = new() { CarrierDisplayName = "Renamed", ExpectedLastModifiedUtc = updated.LastModifiedUtc }
+        }, default);
+        Assert.Equal("NEW-REF", Assert.Single(resaved.Authorizations).ReferenceNumber);
+        Assert.Equal(child.Id, Assert.Single(resaved.ArchivedAuthorizations).Id);
         db.ChangeTracker.Clear();
         var saved = Assert.Single(await service.ListAsync(patient.Id, default));
         Assert.Equal("NEW-REF", Assert.Single(saved.Authorizations).ReferenceNumber);
@@ -57,6 +70,7 @@ public sealed class InsuranceWorkflowSqliteTests
         Assert.Equal("NEW-REF", Assert.Single(history.Authorizations).ReferenceNumber);
         var archivedChild = Assert.Single(history.ArchivedAuthorizations);
         Assert.Equal(child.Id, archivedChild.Id);
+        Assert.Equal(archivedType, archivedChild.AuthorizationType);
         Assert.Equal("AUTH-1", archivedChild.ReferenceNumber);
         Assert.Equal(3, archivedChild.UsedUnits);
         var archived = await db.PatientInsuranceAuthorizations.SingleAsync(a => a.Id == child.Id);
