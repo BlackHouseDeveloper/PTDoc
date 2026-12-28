@@ -426,8 +426,19 @@ public class SignatureService : ISignatureService
 
     private async Task<bool> HasSubmittedReEvaluationConsentAsync(ClinicalNote note, CancellationToken ct)
     {
-        var intake = await _context.IntakeForms.AsNoTracking().SingleOrDefaultAsync(form =>
-            form.EncounterNoteId == note.Id && form.PatientId == note.PatientId && form.ClinicId == note.ClinicId &&
+        // Hold the matching intake against revocation until this signing attempt commits.
+        // SQLite already takes a writer lock when the signing transaction begins.
+        var forms = _context.IntakeForms;
+        IQueryable<IntakeForm> encounter;
+        if (_context.Database.IsSqlServer())
+            encounter = forms.FromSql($"SELECT * FROM [IntakeForms] WITH (UPDLOCK) WHERE [EncounterNoteId] = {note.Id}");
+        else if (_context.Database.IsNpgsql())
+            encounter = forms.FromSql($"""SELECT * FROM "IntakeForms" WHERE "EncounterNoteId" = {note.Id} FOR UPDATE""");
+        else
+            encounter = forms.Where(form => form.EncounterNoteId == note.Id);
+
+        var intake = await encounter.AsNoTracking().SingleOrDefaultAsync(form =>
+            form.PatientId == note.PatientId && form.ClinicId == note.ClinicId &&
             form.EncounterIsReEvaluation && form.QuestionnaireDefinitionId == IntakeEncounterRules.EvaluationDefinition &&
             form.IsLocked && form.SubmittedAt.HasValue, ct);
 
