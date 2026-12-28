@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving an insurance policy keeps newly archived and previously archived referrals and authorizations visible in the history panel without reloading the chart.
 - Clinicians can save a Re-evaluation draft before intake is complete. Signing requires this visit’s submitted full intake with active HIPAA acknowledgement, treatment consent and final patient attestation.
 - Re-evaluation signing locks the visit’s intake while it checks consent and saves the signature. If signing rolls back, a retry checks consent again and stops if required consent was revoked.
+- The consent revocation regression now checks the exact SQL Server or PostgreSQL lock timeout even when EF Core wraps the database exception.
 - Copying the same submitted Progress intake again after saving preserves unanswered functional limitations without adding them to the rated activities.
 
 ### Changed - Plan 22 strength and joint mobility

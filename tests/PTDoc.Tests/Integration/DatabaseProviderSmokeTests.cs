@@ -301,18 +301,20 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
                 checkedSignature |= db.ChangeTracker.Entries<Signature>().Any(e => e.State == EntityState.Added);
                 Assert.NotNull(db.Database.CurrentTransaction);
                 using var transaction = writer.Database.BeginTransaction();
-                if (writer.Database.IsSqlServer())
-                {
+                var isSqlServer = writer.Database.IsSqlServer();
+                if (isSqlServer)
                     writer.Database.ExecuteSqlRaw("SET LOCK_TIMEOUT 0");
-                    var error = Assert.Throws<Microsoft.Data.SqlClient.SqlException>(() => RevokeTreatment(writer, intake));
-                    Assert.Equal(1222, error.Number);
-                }
                 else
-                {
                     writer.Database.ExecuteSqlRaw("SET LOCAL lock_timeout = '250ms'");
-                    var error = Assert.Throws<Npgsql.PostgresException>(() => RevokeTreatment(writer, intake));
-                    Assert.Equal(Npgsql.PostgresErrorCodes.LockNotAvailable, error.SqlState);
-                }
+
+                // EF can wrap a provider lock timeout as a transient failure.
+                var failure = Record.Exception(() => RevokeTreatment(writer, intake));
+                Assert.NotNull(failure);
+                var error = failure is InvalidOperationException ? failure.InnerException : failure;
+                if (isSqlServer)
+                    Assert.Equal(1222, Assert.IsType<Microsoft.Data.SqlClient.SqlException>(error).Number);
+                else
+                    Assert.Equal(Npgsql.PostgresErrorCodes.LockNotAvailable, Assert.IsType<Npgsql.PostgresException>(error).SqlState);
             };
 
             var result = await service.SignNoteAsync(note.Id, signer.Id, Roles.PT, true, true);
