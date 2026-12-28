@@ -2,6 +2,7 @@ using System;
 using System.Data;
 using System.Data.Common;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -14,13 +15,16 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using PTDoc.Api.Patients;
+using PTDoc.Application.Compliance;
 using PTDoc.Application.DTOs;
 using PTDoc.Application.Integrations;
 using PTDoc.Application.Identity;
 using PTDoc.Application.Intake;
+using PTDoc.Application.Notes.Workspace;
 using PTDoc.Application.Services;
 using PTDoc.Application.Settings;
 using PTDoc.Core.Models;
+using PTDoc.Infrastructure.Compliance;
 using PTDoc.Infrastructure.Data;
 using PTDoc.Infrastructure.Data.Interceptors;
 using PTDoc.Infrastructure.Data.Migrations;
@@ -273,6 +277,196 @@ public sealed class DatabaseProviderSmokeTests : IDisposable
         var submitted = await db.IntakeForms.AsNoTracking().SingleAsync(form => form.Id == draft.IntakeId);
         Assert.True(submitted.IsLocked);
         Assert.Equal(draft.LastModifiedUtc, submitted.LastModifiedUtc);
+    }
+
+    [SkippableFact]
+    public async Task ReEvaluationSigning_HoldsConsentAgainstConcurrentRevocationUntilCommit()
+    {
+        await using var db = await CreateConfiguredContextAsync();
+        Skip.If(db.Database.IsSqlite(), "The two-connection row lock check requires SQL Server or PostgreSQL.");
+        if (ShouldApplyRuntimeMigrations()) await db.Database.MigrateAsync();
+
+        var (signer, patient, note, intake) = await SeedReEvaluationAsync(db);
+        try
+        {
+            var service = CreateSigningService(db, Mock.Of<IAuditService>());
+            using var writer = CreateSiblingProviderContext(db);
+
+            // Probe after the consent read, both before the note update and before the signature insert.
+            var checkedNote = false;
+            var checkedSignature = false;
+            db.SavingChanges += (_, _) =>
+            {
+                checkedNote |= db.ChangeTracker.Entries<ClinicalNote>().Any(e => e.State == EntityState.Modified);
+                checkedSignature |= db.ChangeTracker.Entries<Signature>().Any(e => e.State == EntityState.Added);
+                Assert.NotNull(db.Database.CurrentTransaction);
+                using var transaction = writer.Database.BeginTransaction();
+                var isSqlServer = writer.Database.IsSqlServer();
+                if (isSqlServer)
+                    writer.Database.ExecuteSqlRaw("SET LOCK_TIMEOUT 0");
+                else
+                    writer.Database.ExecuteSqlRaw("SET LOCAL lock_timeout = '250ms'");
+
+                // EF can wrap a provider lock timeout as a transient failure.
+                var failure = Record.Exception(() => RevokeTreatment(writer, intake));
+                Assert.NotNull(failure);
+                var error = failure is InvalidOperationException ? failure.InnerException : failure;
+                if (isSqlServer)
+                    Assert.Equal(1222, Assert.IsType<Microsoft.Data.SqlClient.SqlException>(error).Number);
+                else
+                    Assert.Equal(Npgsql.PostgresErrorCodes.LockNotAvailable, Assert.IsType<Npgsql.PostgresException>(error).SqlState);
+            };
+
+            var result = await service.SignNoteAsync(note.Id, signer.Id, Roles.PT, true, true);
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.True(checkedNote);
+            Assert.True(checkedSignature);
+            Assert.Equal(1, await db.Signatures.CountAsync(s => s.NoteId == note.Id));
+            Assert.Equal(intake.Consents, (await db.IntakeForms.AsNoTracking().SingleAsync(i => i.Id == intake.Id)).Consents);
+            Assert.Equal(1, RevokeTreatment(writer, intake));
+        }
+        finally
+        {
+            await db.Signatures.Where(s => s.NoteId == note.Id).ExecuteDeleteAsync();
+            await db.IntakeForms.Where(i => i.Id == intake.Id).ExecuteDeleteAsync();
+            await db.ClinicalNotes.Where(n => n.Id == note.Id).ExecuteDeleteAsync();
+            await db.Patients.Where(p => p.Id == patient.Id).ExecuteDeleteAsync();
+            await db.Users.Where(u => u.Id == signer.Id).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ReEvaluationSigning_RetryRechecksRevocationAfterRollback()
+    {
+        await using var writer = await CreateSqliteContextAsync();
+        await writer.Database.EnsureCreatedAsync();
+        var (signer, _, note, intake) = await SeedReEvaluationAsync(writer);
+
+        // The retry callback runs after the failed transaction has released the intake.
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(writer.Database.GetDbConnection(), provider => provider.ExecutionStrategy(dependencies =>
+                new SigningRetryStrategy(dependencies, () => Assert.Equal(1, RevokeTreatment(writer, intake)))))
+            .Options;
+        await using var signing = new ApplicationDbContext(options);
+        var audit = new Mock<IAuditService>();
+        var service = CreateSigningService(signing, audit.Object);
+        var signatureWrites = 0;
+        signing.SavingChanges += (_, _) =>
+        {
+            if (!signing.ChangeTracker.Entries<Signature>().Any(e => e.State == EntityState.Added)) return;
+            if (++signatureWrites == 1)
+                throw new TimeoutException("Simulated transient failure after the note write.");
+        };
+
+        var result = await service.SignNoteAsync(note.Id, signer.Id, Roles.PT, true, true);
+
+        Assert.Equal(1, signatureWrites);
+        Assert.False(result.Success);
+        Assert.Contains("submitted full intake", result.ErrorMessage);
+        var stored = await writer.ClinicalNotes.AsNoTracking().SingleAsync(n => n.Id == note.Id);
+        Assert.Equal(NoteStatus.Draft, stored.NoteStatus);
+        Assert.Equal(note.ContentJson, stored.ContentJson);
+        Assert.Null(stored.SignatureHash);
+        Assert.Null(stored.SignedUtc);
+        Assert.Null(stored.SignedByUserId);
+        Assert.False(await writer.Signatures.AnyAsync(s => s.NoteId == note.Id));
+        var current = await writer.IntakeForms.AsNoTracking().SingleAsync(i => i.Id == intake.Id);
+        Assert.True(IntakeConsentJson.TryParse(current.Consents, out var consent, out _));
+        Assert.True(IntakeConsentJson.IsRevoked(consent, "treatmentConsentAccepted"));
+        audit.Verify(a => a.LogSignatureEventAsync(It.IsAny<AuditEvent>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private sealed class SigningRetryStrategy(ExecutionStrategyDependencies dependencies, Action afterRollback)
+        : ExecutionStrategy(dependencies, maxRetryCount: 1, maxRetryDelay: TimeSpan.Zero)
+    {
+        protected override bool ShouldRetryOn(Exception exception) => exception is TimeoutException;
+
+        protected override void OnRetry()
+        {
+            base.OnRetry();
+            afterRollback();
+        }
+    }
+
+    private static SignatureService CreateSigningService(ApplicationDbContext db, IAuditService audit)
+    {
+        var rules = new Mock<IClinicalRulesEngine>();
+        rules.Setup(r => r.RunClinicalValidationAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<RuleEvaluationResult>());
+        return new SignatureService(db, audit, rules.Object, new HashService(), new AddendumService(db, audit));
+    }
+
+    private static int RevokeTreatment(ApplicationDbContext writer, IntakeForm intake)
+    {
+        Assert.True(IntakeConsentJson.TryParse(intake.Consents, out var consent, out _));
+        Assert.True(IntakeConsentJson.ApplyWrittenRevocation(consent, ["treatmentConsentAccepted"], DateTime.UtcNow).IsValid);
+        var revoked = IntakeConsentJson.Serialize(consent);
+        return writer.IntakeForms.Where(i => i.Id == intake.Id)
+            .ExecuteUpdate(update => update.SetProperty(i => i.Consents, revoked)
+                .SetProperty(i => i.LastModifiedUtc, intake.LastModifiedUtc.AddSeconds(1)));
+    }
+
+    private static async Task<(User Signer, Patient Patient, ClinicalNote Note, IntakeForm Intake)> SeedReEvaluationAsync(ApplicationDbContext db)
+    {
+        var signer = new User
+        {
+            Username = $"signer-{Guid.NewGuid():N}",
+            FirstName = "Synthetic",
+            LastName = "Signer",
+            PinHash = "synthetic",
+            Role = Roles.PT,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        };
+        var patient = new Patient
+        {
+            FirstName = "Synthetic",
+            LastName = "Consent",
+            DateOfBirth = DateTime.UtcNow.AddYears(-30),
+            LastModifiedUtc = DateTime.UtcNow
+        };
+        var note = new ClinicalNote
+        {
+            PatientId = patient.Id,
+            NoteType = NoteType.Evaluation,
+            IsReEvaluation = true,
+            NoteStatus = NoteStatus.Draft,
+            DateOfService = DateTime.UtcNow,
+            LastModifiedUtc = DateTime.UtcNow,
+            ContentJson = JsonSerializer.Serialize(new NoteWorkspaceV2Payload
+            {
+                NoteType = NoteType.Evaluation,
+                Assessment = new() { DiagnosisCodes = [new() { Code = "M54.5", Description = "Low back pain" }] }
+            })
+        };
+        var consent = new IntakeConsentPacket
+        {
+            HipaaAcknowledged = true,
+            TreatmentConsentAccepted = true,
+            FinalAttestationAccepted = true
+        };
+        var intake = new IntakeForm
+        {
+            PatientId = patient.Id,
+            EncounterNoteId = note.Id,
+            EncounterIsReEvaluation = true,
+            QuestionnaireDefinitionId = IntakeQuestionnaireDefinitions.EvaluationFullV1,
+            AccessToken = Guid.NewGuid().ToString("N"),
+            TemplateVersion = "1.0",
+            ResponseJson = JsonSerializer.Serialize(new IntakeResponseDraft
+            {
+                IntakeFlowVersion = IntakeQuestionnaireDefinitions.EvaluationFlowVersion,
+                ConsentPacket = consent
+            }),
+            Consents = IntakeConsentJson.Serialize(consent),
+            IsLocked = true,
+            SubmittedAt = DateTime.UtcNow,
+            LastModifiedUtc = DateTime.UtcNow
+        };
+        db.AddRange(signer, patient, note, intake);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        return (signer, patient, note, intake);
     }
 
     [SkippableFact]

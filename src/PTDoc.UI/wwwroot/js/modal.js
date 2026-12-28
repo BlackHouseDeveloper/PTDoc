@@ -219,7 +219,9 @@ export class ModalHelper {
             const parent = branch.parentElement;
             if (!parent) break;
             Array.from(parent.children).forEach(child => {
-                if (child === branch) return;
+                // The appointments page already isolates its background for the
+                // entire dialog chain. Restoring that snapshot would reapply inert.
+                if (child === branch || child.dataset.modalIsolationOwner === 'blazor') return;
                 hiddenSiblings.push({
                     element: child,
                     ariaHidden: child.getAttribute('aria-hidden'),

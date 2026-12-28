@@ -12,7 +12,7 @@ public static class AppointmentVisitNoteTypeResolver
         return normalizedType switch
         {
             "initialevaluation" => new AppointmentVisitNoteIntent("Evaluation Note", AllowEvaluationFallback: false),
-            "reevaluation" => new AppointmentVisitNoteIntent("Progress Note", AllowEvaluationFallback: false),
+            "reevaluation" => new AppointmentVisitNoteIntent("Evaluation Note", AllowEvaluationFallback: false, IsReEvaluation: true),
             "discharge" => new AppointmentVisitNoteIntent("Discharge Note", AllowEvaluationFallback: false),
             "followup" or "wellnessvisit" => new AppointmentVisitNoteIntent("Daily Treatment Note", AllowEvaluationFallback: true),
             _ => new AppointmentVisitNoteIntent("Daily Treatment Note", AllowEvaluationFallback: false)
@@ -25,4 +25,4 @@ public static class AppointmentVisitNoteTypeResolver
     }
 }
 
-public sealed record AppointmentVisitNoteIntent(string WorkspaceNoteType, bool AllowEvaluationFallback);
+public sealed record AppointmentVisitNoteIntent(string WorkspaceNoteType, bool AllowEvaluationFallback, bool IsReEvaluation = false);

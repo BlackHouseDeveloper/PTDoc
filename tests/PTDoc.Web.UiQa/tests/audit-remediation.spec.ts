@@ -96,6 +96,13 @@ test.describe('PTDoc audit remediation QA', () => {
       await page.keyboard.press('Enter');
       await expect(menuToggle).toHaveAttribute('aria-expanded', 'true');
 
+      if (viewport.width < 1200) {
+        await page.keyboard.press('Escape');
+        await expect(menuToggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(menuToggle).toBeFocused();
+        await page.keyboard.press('Space');
+        await expect(menuToggle).toHaveAttribute('aria-expanded', 'true');
+      }
       await menuToggle.focus();
       await page.keyboard.press('Space');
       await expect(menuToggle).toHaveAttribute('aria-expanded', 'false');
@@ -220,6 +227,19 @@ test.describe('PTDoc audit remediation QA', () => {
       await expect(page.getByTestId(`patient-profile-panel-${tabName.toLowerCase()}`)).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`\\/patient\\/[^?]+\\?tab=${tabName.toLowerCase()}$`));
     }
+
+    await page.goBack();
+    await expect(page.getByTestId('patient-profile-panel-documents')).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('patient-profile-panel-communications')).toBeVisible();
+    await page.reload();
+    await waitForAppInteractive(page);
+    await expect(page).toHaveURL(/\?tab=communications$/);
+    const communications = page.getByTestId('patient-communications-panel');
+    await expect(communications).toBeVisible();
+    await expect(communications.getByLabel('Patient communication log entries')
+      .or(communications.getByText(/No patient communications have been logged/))).toBeVisible();
+    await expect(communications.getByRole('alert')).toHaveCount(0);
 
     const newNoteHref = await startNewNote.getAttribute('href');
     expect(newNoteHref).not.toBeNull();

@@ -43,6 +43,25 @@
                     </article>
                 }
             </section>
+            @if (policies.Any(policy => policy.ArchivedAuthorizations.Count > 0))
+            {
+                <section aria-labelledby="archived-referrals-title">
+                    <h3 id="archived-referrals-title">Archived authorizations and referrals</h3>
+                    @foreach (var policy in policies)
+                    {
+                        @foreach (var entry in policy.ArchivedAuthorizations)
+                        {
+                            <article class="insurance-policies__card insurance-policies__card--history" @key="entry.Id">
+                                <div>
+                                    <strong>@policy.CarrierDisplayName · @entry.AuthorizationType · @(entry.ReferenceNumber ?? "No reference")</strong>
+                                    <span>Archived · @entry.Status · @entry.StartDate?.ToString("MMM d, yyyy") – @entry.EndDate?.ToString("MMM d, yyyy")</span>
+                                    <span>Authorized units @(entry.AuthorizedUnits?.ToString() ?? "Not recorded") · Used units @(entry.UsedUnits?.ToString() ?? "Not recorded")</span>
+                                </div>
+                            </article>
+                        }
+                    }
+                </section>
+            }
             @if (HistoricalPolicies.Count > 0)
             {
                 <section aria-labelledby="insurance-policy-history-title">

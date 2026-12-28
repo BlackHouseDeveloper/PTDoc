@@ -1368,6 +1368,30 @@ public class DailyNoteServiceTests : IDisposable
         Assert.False((await _service.SaveDraftAsync(request)).IsValid);
     }
 
+    [Fact]
+    public async Task GetByIdAsync_LegacyNullObjectiveMeasuresRetainsTypedMeasurements()
+    {
+        var patient = await CreatePatientAsync();
+        var created = await _service.SaveDraftAsync(BuildRequest(patient.Id));
+        var noteId = created.DailyNote!.NoteId;
+        var note = await _db.ClinicalNotes.SingleAsync(n => n.Id == noteId);
+        const string original = """{"objectiveMeasures":null}""";
+        note.ContentJson = original;
+        _db.ObjectiveMetrics.Add(new ObjectiveMetric
+        {
+            NoteId = noteId,
+            BodyPart = BodyPart.Other,
+            MetricType = MetricType.Other,
+            Value = "typed only"
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var read = (await _service.GetByIdAsync(noteId))!;
+        Assert.Equal("typed only", Assert.Single(read.Content.ObjectiveMeasures).Value);
+        Assert.Equal(original, (await _db.ClinicalNotes.AsNoTracking().SingleAsync(n => n.Id == noteId)).ContentJson);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

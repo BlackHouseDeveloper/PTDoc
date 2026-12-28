@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 using PTDoc.Application.Compliance;
+using PTDoc.Application.Intake;
 using PTDoc.Application.Notes.Workspace;
 using PTDoc.Application.Services;
 using PTDoc.Core.Models;
@@ -335,6 +336,13 @@ public class SignatureService : ISignatureService
             }
 
             await using var transaction = await BeginSignatureTransactionAsync(ct);
+            // Read the visit's current consents on every signing attempt, including retries.
+            if (attemptNote.NoteType == NoteType.Evaluation && attemptNote.IsReEvaluation && !attemptNote.IsAddendum &&
+                !await HasSubmittedReEvaluationConsentAsync(attemptNote, ct))
+            {
+                return FailedSignature("A submitted full intake with current patient consent and final attestation is required for this Re-evaluation.");
+            }
+
             NormalizeNoteContentForSigning(attemptNote);
 
             attemptNote.NoteStatus = NoteStatus.Signed;
@@ -406,11 +414,39 @@ public class SignatureService : ISignatureService
             };
         }, ct);
 
-        await _auditService.LogSignatureEventAsync(
-            AuditEvent.SignatureAction("SIGN", note.Id, userId),
-            ct);
+        if (result.Success)
+        {
+            await _auditService.LogSignatureEventAsync(
+                AuditEvent.SignatureAction("SIGN", note.Id, userId),
+                ct);
+        }
 
         return result;
+    }
+
+    private async Task<bool> HasSubmittedReEvaluationConsentAsync(ClinicalNote note, CancellationToken ct)
+    {
+        // Hold the matching intake against revocation until this signing attempt commits.
+        // SQLite already takes a writer lock when the signing transaction begins.
+        var forms = _context.IntakeForms;
+        IQueryable<IntakeForm> encounter;
+        if (_context.Database.IsSqlServer())
+            encounter = forms.FromSql($"SELECT * FROM [IntakeForms] WITH (UPDLOCK) WHERE [EncounterNoteId] = {note.Id}");
+        else if (_context.Database.IsNpgsql())
+            encounter = forms.FromSql($"""SELECT * FROM "IntakeForms" WHERE "EncounterNoteId" = {note.Id} FOR UPDATE""");
+        else
+            encounter = forms.Where(form => form.EncounterNoteId == note.Id);
+
+        var intake = await encounter.AsNoTracking().SingleOrDefaultAsync(form =>
+            form.PatientId == note.PatientId && form.ClinicId == note.ClinicId &&
+            form.EncounterIsReEvaluation && form.QuestionnaireDefinitionId == IntakeEncounterRules.EvaluationDefinition &&
+            form.IsLocked && form.SubmittedAt.HasValue, ct);
+
+        // Written revocations update Consents independently of the locked response.
+        return intake is not null && IntakeEncounterRules.HasSupportedResponseVersion(intake, intake.ResponseJson) &&
+            IntakeConsentJson.TryParse(intake.Consents, out var consent, out _) &&
+            IntakeConsentJson.EvaluateConsentCompleteness(consent).IsComplete &&
+            consent.FinalAttestationAccepted == true && !IntakeConsentJson.IsRevoked(consent, "finalAttestationAccepted");
     }
 
     private Signature CreateSignatureRecord(

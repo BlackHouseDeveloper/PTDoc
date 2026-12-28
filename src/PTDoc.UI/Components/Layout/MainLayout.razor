@@ -80,6 +80,14 @@
         }
     }
 
+    [JSInvokable]
+    public Task DismissMobileMenuAsync()
+    {
+        if (!isMobileLayout || !isMenuOpen || isNotificationsModalOpen) return Task.CompletedTask;
+        isMenuOpen = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
     private async Task CloseMenuOnMobileAsync()
     {
         if (!isMobileLayout)

@@ -43,9 +43,27 @@ test.describe('PTDoc hosted beta E2E gate', () => {
   });
 
   for (const role of Object.keys(roles) as Array<keyof typeof roles>) {
-    test(`${role} seeded beta account completes the login UX`, async ({ page }) => {
+    test(`${role} seeded beta account signs in and sees only authorized Settings panels`, async ({ page }) => {
       await loginAs(page, roles[role], rolePins[role]);
       await expect(page.locator('#username')).toHaveCount(0);
+      await gotoInteractive(page, '/settings');
+      const sections = page.getByRole('navigation', { name: 'Settings sections' });
+      if (role === 'admin') {
+        await expect(sections.getByRole('button', { name: /Roles & Permissions/ })).toBeVisible();
+        await expect(sections.getByRole('button', { name: /Scheduling & Visit Types/ })).toBeVisible();
+      } else if (role === 'pt') {
+        for (const route of ['/settings', '/settings/kiosk', '/settings/auto-check-in']) {
+          if (route !== '/settings') await gotoInteractive(page, route);
+          await expect(sections.getByRole('button')).toHaveCount(1);
+          await expect(sections.getByRole('button', { name: /Documentation and Compliance/ }))
+            .toHaveAttribute('aria-current', 'page');
+          await expect(page.getByRole('heading', { name: 'Documentation & Compliance' })).toBeVisible();
+        }
+      } else {
+        await expect(page.getByRole('heading', { name: 'Access Denied' })).toBeVisible();
+        await expect(sections).toHaveCount(0);
+        await expect(page.locator('.settings-main-content')).toHaveCount(0);
+      }
       await expectNoVisibleFrameworkError(page);
       await expectNoDevelopmentOrigins(page);
       await expectNoRelevantConsoleErrors(page);

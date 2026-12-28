@@ -174,6 +174,34 @@ public sealed class DraftAutosaveServiceTests
     }
 
     [Fact]
+    public async Task EditDuringDebouncedWrite_DoesNotCancelVersionAcknowledgement()
+    {
+        await using var autosave = new DraftAutosaveService();
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var versions = new List<int>();
+        var version = 0;
+        autosave.Configure(async token =>
+        {
+            versions.Add(version);
+            entered.TrySetResult(token);
+            await release.Task.WaitAsync(token);
+            version++;
+            return DraftAutosaveSaveResult.Succeeded();
+        }, () => true);
+
+        autosave.MarkDirty();
+        var firstWrite = await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        autosave.MarkDirty();
+        var flush = autosave.FlushAsync();
+        release.TrySetResult(true);
+        Assert.True(await flush.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(firstWrite.IsCancellationRequested);
+        Assert.Equal(new[] { 0, 1 }, versions);
+        Assert.False(autosave.IsDirty);
+    }
+
+    [Fact]
     public async Task ResetDuringInFlightSave_RemainsCleanWhenOlderSaveCompletes()
     {
         await using var autosave = new DraftAutosaveService();

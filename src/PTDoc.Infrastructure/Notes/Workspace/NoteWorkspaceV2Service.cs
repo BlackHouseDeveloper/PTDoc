@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using PTDoc.Application.Appointments;
 using PTDoc.Application.Compliance;
 using PTDoc.Application.Intake;
 using PTDoc.Application.Identity;
@@ -30,7 +31,7 @@ public sealed class NoteWorkspaceV2Service(
     IIntakeDraftCanonicalizer intakeDraftCanonicalizer,
     ICarryForwardService carryForwardService,
     IWorkspaceReferenceCatalogService workspaceCatalogs,
-    IAuditService? auditService = null,
+    IAuditService auditService,
     IOverrideService? overrideService = null,
     INoteTemplateAdministrationService? noteTemplates = null) : INoteWorkspaceV2Service
 {
@@ -104,9 +105,16 @@ public sealed class NoteWorkspaceV2Service(
             }
             if (note.NoteType == NoteType.ProgressNote)
             {
-                var setbackDetails = payload.ProgressQuestionnaire?.SetbackDetails;
-                payload.ProgressQuestionnaire = answers.Progress!;
-                payload.ProgressQuestionnaire.SetbackDetails = setbackDetails;
+                var destination = payload.ProgressQuestionnaire;
+                var reviewed = answers.Progress!;
+                reviewed.Activities = ProgressActivityTracking.MergeReviewed(payload, note.Id, reviewed, intake.Id);
+                reviewed.SetbackDetails = destination?.SetbackDetails;
+                reviewed.PercentImproved ??= destination?.PercentImproved;
+                payload.ProgressQuestionnaire = reviewed;
+                // Check the catalog and history before displaying a replacement.
+                var conflicts = await ProgressActivityWriteValidator.PrepareAsync(db, workspaceCatalogs,
+                    payload, note, patientId, noteId, cancellationToken);
+                if (conflicts.Count > 0) throw new ProgressIntakeConflictException();
                 payload.ProgressQuestionnaire.CurrentPainLevel = answers.CurrentPain ?? 0;
                 payload.ProgressQuestionnaire.BestPainLevel = answers.BestPain ?? 0;
                 payload.ProgressQuestionnaire.WorstPainLevel = answers.WorstPain ?? 0;
@@ -186,6 +194,80 @@ public sealed class NoteWorkspaceV2Service(
         };
     }
 
+    public async Task<ReEvaluationComparison?> GetReEvaluationComparisonAsync(
+        Guid patientId, DateOnly serviceDate, CancellationToken cancellationToken = default)
+    {
+        var patient = await db.Patients.AsNoTracking()
+            .Where(p => p.Id == patientId)
+            .Select(p => new { p.ClinicId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (patient is null) return null;
+
+        var endOfVisit = serviceDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
+        var signed = db.ClinicalNotes.AsNoTracking().Include(n => n.ObjectiveMetrics)
+            .Where(n => n.PatientId == patientId && n.ClinicId == patient.ClinicId &&
+                !n.IsAddendum && n.DateOfService <= endOfVisit &&
+                (n.NoteStatus == NoteStatus.Signed || n.SignedUtc != null ||
+                    (n.SignatureHash != null && n.SignatureHash.Trim() != "")))
+            .OrderByDescending(n => n.DateOfService)
+            .ThenByDescending(n => n.LastModifiedUtc)
+            .ThenByDescending(n => n.Id);
+        var baseline = await signed.FirstOrDefaultAsync(n =>
+            n.NoteType == NoteType.Evaluation && !n.IsReEvaluation, cancellationToken);
+        var start = DateTime.SpecifyKind(baseline?.DateOfService.Date ?? DateTime.MinValue, DateTimeKind.Utc);
+        var prior = await signed.FirstOrDefaultAsync(n => n.DateOfService >= start &&
+            (n.NoteType == NoteType.Daily || n.NoteType == NoteType.ProgressNote), cancellationToken);
+        var comparison = new ReEvaluationComparison(
+            await SummarizeAsync(baseline, cancellationToken),
+            await SummarizeAsync(prior, cancellationToken));
+        var access = new AuditEvent
+        {
+            EventType = "ReEvaluationComparisonViewed",
+            UserId = identityContext.GetCurrentUserId(),
+            EntityType = nameof(Patient),
+            EntityId = patientId,
+            Metadata = new()
+            {
+                ["NoteIds"] = new[] { baseline, prior }.OfType<ClinicalNote>().Select(note => note.Id).ToArray()
+            }
+        };
+        if ((patient.ClinicId ?? tenantContext.GetCurrentClinicId()) is Guid clinicId)
+            access.Metadata["ClinicId"] = clinicId;
+        await auditService.LogRuleEvaluationAsync(access, cancellationToken);
+        return comparison;
+    }
+
+    private async Task<SignedVisitSummary?> SummarizeAsync(ClinicalNote? note, CancellationToken cancellationToken)
+    {
+        if (note is null) return null;
+        var payload = (await DeserializePayloadAsync(note, cancellationToken)).Payload;
+        var assessment = payload.Assessment ?? new WorkspaceAssessmentV2();
+        var objective = payload.Objective ?? new WorkspaceObjectiveV2();
+        var metrics = objective.MeasurementSchemaVersion is null
+            ? ObjectiveMetricDimensions.SavedMeasurements(objective,
+                note.ObjectiveMetrics.OrderBy(m => m.Id).Select(ObjectiveMetricInputV2.FromMetric))
+            : objective.Metrics ?? [];
+        return new SignedVisitSummary(
+            note.Id, note.NoteType, note.DateOfService,
+            string.IsNullOrWhiteSpace(assessment.AssessmentNarrative) ? assessment.FindingsSummary : assessment.AssessmentNarrative,
+            note.NoteType == NoteType.Daily ? payload.DailyTreatment?.ResponseToTreatment : null,
+            payload.Plan?.PlanOfCareNarrative,
+            (assessment.DiagnosisCodes ?? []).Select(d => $"{d.Code} {d.Description}".Trim()).ToArray(),
+            (assessment.Goals ?? []).Select(g => $"{g.Description} ({g.Status})").ToArray(),
+            metrics.Where(m => m.IsWithinNormalLimits || !string.IsNullOrWhiteSpace(m.Value))
+                .Select(FormatComparisonMeasurement).ToArray());
+    }
+
+    private static string FormatComparisonMeasurement(ObjectiveMetricInputV2 metric)
+    {
+        string?[] parts =
+        [
+            metric.BodyPart.ToString(), metric.Side, metric.MotionMode?.ToString(), metric.MetricType.ToString(),
+            metric.Name, metric.IsWithinNormalLimits ? "WNL" : metric.Value, metric.IsWithinNormalLimits ? null : metric.Unit
+        ];
+        return string.Join(" ", parts.Where(value => !string.IsNullOrWhiteSpace(value)));
+    }
+
     public async Task<NoteWorkspaceV2CarryForwardResponse?> GetCarryForwardSeedAsync(
         Guid patientId,
         NoteType targetNoteType,
@@ -236,6 +318,11 @@ public sealed class NoteWorkspaceV2Service(
                 .FirstOrDefaultAsync(n => n.Id == request.NoteId.Value, cancellationToken)
             : null;
 
+        if (identityContext.GetCurrentUserRole() == Roles.PTA &&
+            (request.NoteType != NoteType.Daily || request.IsReEvaluation ||
+             note is not null && note.NoteType != NoteType.Daily))
+            throw new UnauthorizedAccessException("PTAs can only author Daily notes.");
+
         if (note is not null && note.PatientId != request.PatientId)
         {
             throw new InvalidOperationException("The requested note does not belong to the supplied patient.");
@@ -250,12 +337,9 @@ public sealed class NoteWorkspaceV2Service(
 
         if (note is not null && note.IsFinalized)
         {
-            if (auditService is not null)
-            {
-                await auditService.LogRuleEvaluationAsync(
-                    AuditEvent.EditBlockedSignedNote(note.Id, identityContext.TryGetCurrentUserId(), "NoteWorkspaceV2Service.SaveAsync"),
-                    cancellationToken);
-            }
+            await auditService.LogRuleEvaluationAsync(
+                AuditEvent.EditBlockedSignedNote(note.Id, identityContext.TryGetCurrentUserId(), "NoteWorkspaceV2Service.SaveAsync"),
+                cancellationToken);
 
             throw new InvalidOperationException("Signed notes cannot be modified. Create addendum.");
         }
@@ -264,18 +348,22 @@ public sealed class NoteWorkspaceV2Service(
             await IntakeEncounterRules.ValidateNoteTypeChangeAsync(db, note, request.NoteType,
                 request.IsReEvaluation, request.Payload?.DryNeedling is not null, cancellationToken);
 
-        if (request.AppointmentId.HasValue)
-        {
-            var appointmentBelongsToPatient = await db.Appointments
-                .AnyAsync(appointment =>
-                    appointment.Id == request.AppointmentId.Value &&
-                    appointment.PatientId == request.PatientId,
-                    cancellationToken);
+        var intentChanged = note is null || note.NoteType != request.NoteType || note.IsReEvaluation != request.IsReEvaluation;
+        if (intentChanged && request.IsReEvaluation && request.NoteType != NoteType.Evaluation)
+            throw new InvalidOperationException("A Re-evaluation requires an Evaluation note.");
 
-            if (!appointmentBelongsToPatient)
-            {
+        if ((request.AppointmentId ?? note?.AppointmentId) is { } appointmentId &&
+            (intentChanged || note?.AppointmentId != appointmentId))
+        {
+            var appointment = await db.Appointments.AsNoTracking().FirstOrDefaultAsync(a =>
+                a.Id == appointmentId && a.PatientId == request.PatientId && a.ClinicId == patient.ClinicId, cancellationToken);
+            if (appointment is null)
                 throw new InvalidOperationException("The requested appointment does not belong to the supplied patient.");
-            }
+
+            // Previously linked notes keep their recorded type. Validate new links
+            // and intent changes against the appointment, never the query alone.
+            if (!AppointmentTypeCatalog.MatchesReEvaluationIntent(appointment.AppointmentType, request.NoteType, request.IsReEvaluation))
+                throw new InvalidOperationException("The note type does not match the appointment. Open the visit again from Appointments.");
         }
 
         var currentUserId = identityContext.GetCurrentUserId();
@@ -292,7 +380,9 @@ public sealed class NoteWorkspaceV2Service(
 
         Guid? standaloneSeedIntakeId = null;
         IntakeForm? standaloneSource = null;
-        if (note is null && request.NoteType == NoteType.Evaluation && payload.DryNeedling is null && payload.IntakeOutcomes is not null)
+        var isAppointmentReEvaluation = request.IsReEvaluation && request.AppointmentId.HasValue;
+        if (note is null && request.NoteType == NoteType.Evaluation && !isAppointmentReEvaluation &&
+            payload.DryNeedling is null && payload.IntakeOutcomes is not null)
         {
             // Capture the concurrency token BEFORE checking whether this source is still available.
             // Advancing it with the note insert makes competing first saves conflict atomically.
@@ -447,12 +537,9 @@ public sealed class NoteWorkspaceV2Service(
 
         if (OverrideWorkflow.RequiresHardStopAudit(validation) && validation.RuleType.HasValue)
         {
-            if (auditService is not null)
-            {
-                await auditService.LogRuleEvaluationAsync(
-                    AuditEvent.HardStopTriggered(noteId, validation.RuleType.Value, currentUserId),
-                    cancellationToken);
-            }
+            await auditService.LogRuleEvaluationAsync(
+                AuditEvent.HardStopTriggered(noteId, validation.RuleType.Value, currentUserId),
+                cancellationToken);
 
             return saveResponse;
         }

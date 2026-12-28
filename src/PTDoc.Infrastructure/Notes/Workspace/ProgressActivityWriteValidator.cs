@@ -17,7 +17,7 @@ public static class ProgressActivityWriteValidator
     public static async Task<string> PrepareJsonAsync(ApplicationDbContext db, ClinicalNote? previous,
         Guid patientId, Guid noteId, string normalizedJson, CancellationToken ct)
     {
-        ProgressActivityTracking.ValidateJsonWrite(previous?.ContentJson, normalizedJson);
+        ProgressActivityTracking.ValidateNoteWrite(previous, normalizedJson);
         NoteWorkspaceV2Payload? payload;
         try { payload = JsonSerializer.Deserialize<NoteWorkspaceV2Payload>(normalizedJson, SerializerOptions); }
         catch (JsonException) { return normalizedJson; }
@@ -34,7 +34,7 @@ public static class ProgressActivityWriteValidator
         NoteWorkspaceV2Payload payload, ClinicalNote? note,
         Guid patientId, Guid noteId, CancellationToken ct)
     {
-        try { ProgressActivityTracking.ValidateJsonWrite(note?.ContentJson, JsonSerializer.Serialize(payload, SerializerOptions)); }
+        try { ProgressActivityTracking.ValidateNoteWrite(note, JsonSerializer.Serialize(payload, SerializerOptions)); }
         catch (InvalidOperationException ex) { return [ex.Message]; }
         var errors = ProgressActivityTracking.Validate(payload.ProgressQuestionnaire).ToList();
         if (errors.Count > 0) return errors;
@@ -60,7 +60,10 @@ public static class ProgressActivityWriteValidator
             return errors;
         }
         if (payload.ProgressQuestionnaire.Activities is not { } current) return errors;
-        var baseline = previous?.ProgressQuestionnaire?.Activities?.Baseline;
+        var saved = previous?.ProgressQuestionnaire?.Activities;
+        // ValidateJsonWrite already checked the full references against the
+        // persisted note. Keep only the subset promoted by this review.
+        var baseline = saved is null ? null : current.Baseline;
         if (baseline is null)
         {
             var source = previous ?? payload;
@@ -90,7 +93,11 @@ public static class ProgressActivityWriteValidator
                 errors.Add("Select newly difficult activities from the documented body-region catalog.");
             else if (baseline.Any(a => a.BodyPart == canonical.BodyPart && a.Description.Equals(canonical.Description, StringComparison.OrdinalIgnoreCase)))
                 errors.Add("An already recorded activity belongs in improved, same or worse, not newly difficult.");
-            else selected.Add(canonical with { SourceNoteId = noteId });
+            else
+            {
+                var recorded = saved?.NewlyDifficult?.FirstOrDefault(a => a.Id == activity.Id);
+                selected.Add(recorded ?? (canonical with { SourceNoteId = noteId }));
+            }
         }
         current.NewlyDifficult = selected;
         errors.AddRange(ProgressActivityTracking.Validate(payload.ProgressQuestionnaire));

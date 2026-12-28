@@ -1,6 +1,6 @@
 import { expect, Page, test } from '@playwright/test';
 import { authenticateAs } from './helpers/auth';
-import { clearFaults, configureFault, gotoInteractive, loginAs } from './helpers/branch-live';
+import { clearFaults, configureFault, gotoInteractive } from './helpers/branch-live';
 
 // Run only through the disposable localhost harness with --session-boundary.
 // Fault rules both count attempted API operations and prevent accidental writes.
@@ -100,7 +100,9 @@ test.describe('session circuit boundary', () => {
 });
 
 async function openDraft(page: Page) {
-  await loginAs(page, 'admin');
+  // These scenarios need fresh Web identities and never make direct API calls.
+  await authenticateAs(page, process.env.PTDOC_UI_QA_ADMIN_USERNAME!,
+    process.env.PTDOC_UI_QA_ADMIN_PIN ?? process.env.PTDOC_UI_QA_PIN!);
   await gotoInteractive(page, '/settings');
   await page.getByRole('button', { name: /Provider Directory/i }).click();
   await expect(page.getByRole('heading', { name: 'Provider Directory', exact: true })).toBeVisible();

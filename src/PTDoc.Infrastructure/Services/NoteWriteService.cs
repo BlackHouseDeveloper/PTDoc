@@ -149,7 +149,9 @@ public sealed class NoteWriteService(
         await ObjectiveMetricPersistence.ReplaceVersionedAsync(db, note, ct);
         db.AuditLogs.Add(AuditService.CreateAuditLog(AuditEvent.NoteCreated(note.Id, userId)));
 
-        if (request.NoteType == NoteType.Evaluation)
+        // A Re-evaluation appointment gets its own encounter intake. Do not
+        // consume the independent patient-wide draft when starting that visit.
+        if (request.NoteType == NoteType.Evaluation && !(request.IsReEvaluation && request.AppointmentId.HasValue))
         {
             var draftIntake = await db.IntakeForms
                 .Where(form => form.PatientId == request.PatientId && form.EncounterNoteId == null && !form.IsLocked)
@@ -211,7 +213,7 @@ public sealed class NoteWriteService(
         }
 
         DailyQuestionnaireDefinition.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
-        ProgressActivityTracking.ValidateJsonWrite(note.ContentJson, request.ContentJson ?? note.ContentJson);
+        ProgressActivityTracking.ValidateNoteWrite(note, request.ContentJson ?? note.ContentJson);
         var savedGrades = await ObjectiveMetricPersistence.ReadGradeSnapshotAsync(db, note, request.ContentJson ?? note.ContentJson, ct);
         if (request.ContentJson is not null)
             ObjectiveMetricDimensions.EnsureValidJsonRevision(note.ContentJson, request.ContentJson, savedGrades);

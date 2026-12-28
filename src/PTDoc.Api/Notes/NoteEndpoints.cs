@@ -540,6 +540,9 @@ public static class NoteEndpoints
             return Results.Forbid();
         }
 
+        if (request.IsReEvaluation && request.NoteType != NoteType.Evaluation)
+            return Results.UnprocessableEntity(new { error = "A Re-evaluation requires an Evaluation note." });
+
         // Verify the patient exists and is accessible in this tenant
         var patientExists = await db.Patients
             .AsNoTracking()
@@ -560,6 +563,10 @@ public static class NoteEndpoints
 
             if (appointment.PatientId != request.PatientId)
                 return Results.UnprocessableEntity(new { error = $"Appointment {request.AppointmentId} does not belong to patient {request.PatientId}." });
+
+            if (!PTDoc.Application.Appointments.AppointmentTypeCatalog.MatchesReEvaluationIntent(
+                    appointment.AppointmentType, request.NoteType, request.IsReEvaluation))
+                return Results.UnprocessableEntity(new { error = "The note type does not match the appointment. Re-open the visit." });
         }
 
         try

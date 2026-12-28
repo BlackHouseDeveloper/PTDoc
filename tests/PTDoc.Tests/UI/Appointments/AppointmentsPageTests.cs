@@ -21,6 +21,32 @@ namespace PTDoc.Tests.UI.Appointments;
 public sealed class AppointmentsPageTests : TestContext
 {
     [Fact]
+    public void NewAppointment_ClickDuringCatalogLoad_OpensWithStableVisitTypeIds()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        RegisterServices();
+        var catalog = new TaskCompletionSource<IReadOnlyList<VisitTypeDto>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Mock.Get(Services.GetRequiredService<ISchedulingAdministrationService>())
+            .Setup(service => service.GetVisitTypesAsync(Guid.Empty, false, It.IsAny<CancellationToken>()))
+            .Returns(catalog.Task);
+        Services.GetRequiredService<NavigationManager>().NavigateTo("/appointments");
+
+        var cut = RenderComponent<global::PTDoc.UI.Pages.Appointments>();
+        cut.WaitForElement(".global-page-header-primary-action").Click();
+        Assert.Empty(cut.FindAll("#appointmentType"));
+        Assert.False(cut.Find(".appointments-page").HasAttribute("inert"));
+
+        var id = Guid.NewGuid();
+        catalog.SetResult([new VisitTypeDto(id, "REEVAL", "Re-evaluation", 60, true, false, true, true, 1, 1)]);
+        cut.WaitForAssertion(() =>
+        {
+            var option = Assert.Single(cut.FindAll("#appointmentType option:not([value=''])"));
+            Assert.Equal(id.ToString(), option.GetAttribute("value"));
+            Assert.True(cut.Find(".appointments-page").HasAttribute("inert"));
+        });
+    }
+
+    [Fact]
     public void AppointmentsPage_NewAppointmentRouteAction_OpensModalAndNormalizesUrl()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;

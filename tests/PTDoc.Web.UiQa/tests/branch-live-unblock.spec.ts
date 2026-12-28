@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { expectNoRelevantConsoleErrors, waitForAppInteractive } from './helpers/auth';
 import {
@@ -10,8 +12,10 @@ import {
   gotoInteractive,
   loginAs,
   loginWithCredentials,
+  nextClinicWeekday,
   recordBlocked,
   recordFixture,
+  saveDraftAndWait,
   verifyWithEvidence
 } from './helpers/branch-live';
 
@@ -71,8 +75,10 @@ type NoteOperation = {
   };
 };
 
-test.describe.serial('PTDoc fixable live-run blockers', () => {
-  test.describe.configure({ timeout: 180_000 });
+// Keep the shared fault proxy on one worker, but let independent fixtures run
+// after a failed scenario. Each test clears pending rules before and after use.
+test.describe('PTDoc fixable live-run blockers', () => {
+  test.describe.configure({ mode: 'default', timeout: 180_000 });
 
   test.beforeEach(async () => {
     await clearFaults();
@@ -287,7 +293,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       const secondContext = await browser.newContext();
       const secondPage = await secondContext.newPage();
       try {
-        await loginAs(secondPage, 'admin');
+        await loginAs(secondPage, 'admin', 'secondary');
         const firstLoaded = (await apiJson<Provider[]>(page, 'GET', `/api/v1/admin/providers?q=${encodeURIComponent(staleCandidate.npi!)}&status=0&take=25`))[0];
         const secondLoaded = (await apiJson<Provider[]>(secondPage, 'GET', `/api/v1/admin/providers?q=${encodeURIComponent(staleCandidate.npi!)}&status=0&take=25`))[0];
         const firstUpdate = candidateUpdate(firstLoaded, `${fixturePrefix}-fresh`);
@@ -371,7 +377,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       const secondContext = await browser.newContext();
       const secondPage = await secondContext.newPage();
       try {
-        await loginAs(secondPage, 'admin');
+        await loginAs(secondPage, 'admin', 'secondary');
         const first = (await apiJson<Policy[]>(page, 'GET', `${policyPath}/`)).find(item => item.id === primary.id)!;
         const second = (await apiJson<Policy[]>(secondPage, 'GET', `${policyPath}/`)).find(item => item.id === primary.id)!;
         const firstSave = await apiResponse(page, 'PUT', `${policyPath}/${primary.id}`, {
@@ -442,7 +448,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
     await verifyWithEvidence(testInfo, ['LV-HANDOFF-008'], 'Patient-create failure sends no intake and leaves both forms recoverable.', async () => {
       await newAppointmentButton(page).click();
       const appointmentDialog = page.getByRole('dialog', { name: 'New Appointment' });
-      await appointmentDialog.getByLabel('Appointment Type').selectOption('Follow-up');
+      await selectNewAppointmentType(appointmentDialog, /^Follow-up$/i);
       await appointmentDialog.getByLabel('Notes').fill(`${fixturePrefix}-recoverable-note`);
       await appointmentDialog.getByRole('button', { name: 'Add Patient' }).click();
       await fillPatientDialog(page, 'failed-create');
@@ -532,19 +538,25 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
   });
 
   test('appointment PATCH failure, stale concurrency, immutable ordinals, and dashboard retry use controlled faults', async ({ page, browser }, testInfo) => {
+    // The first clinician in alphabetical order may be a PTA, who cannot
+    // perform the Initial Evaluation in the concurrency check.
+    await loginAs(page, 'pt');
+    const clinician = await apiJson<{ id: string; clinicId: string }>(page, 'GET', '/api/v1/auth/me');
     await loginAs(page, 'admin');
     const patient = await createSyntheticPatient(page, 'appointments');
-    const clinicians = await apiJson<{ id: string }[]>(page, 'GET', '/api/v1/appointments/clinicians');
-    expect(clinicians.length).toBeGreaterThan(0);
-    const day = uniqueFutureDate();
+    const today = new Date().toISOString().slice(0, 10);
+    const overview = await apiJson<{ clinicTimeZoneId: string; clinicians: { id: string }[] }>(
+      page, 'GET', `/api/v1/appointments/?startDate=${today}&endDate=${today}`);
+    expect(overview.clinicians.map(item => item.id)).toContain(clinician.id);
+    const { day, daysAhead } = nextClinicWeekday(overview.clinicTimeZoneId);
     const appointments: Appointment[] = [];
     for (let index = 0; index < 3; index += 1) {
       const created = await apiJson<Appointment>(page, 'POST', '/api/v1/appointments/', {
         patientId: patient.id,
-        clinicianId: clinicians[0].id,
+        clinicianId: clinician.id,
         appointmentType: 'Follow-up',
         appointmentDate: `${day}T00:00:00Z`,
-        appointmentTime: `${String(16 + index).padStart(2, '0')}:00:00`,
+        appointmentTime: `${String(9 + index).padStart(2, '0')}:00:00`,
         durationMinutes: 45,
         notes: `${fixturePrefix}-visit-${index + 1}`
       });
@@ -564,31 +576,50 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
     });
 
     const target = (await listPatientAppointments(page, patient.id, day)).find(item => item.id === appointments[0].id)!;
-    const emptyPt = await createAndApproveEmptyPt(page);
     await verifyWithEvidence(testInfo, ['LV-APPT-006'], 'One failed narrow PATCH leaves the persisted appointment type unchanged.', async () => {
       await gotoInteractive(page, '/appointments');
-      await page.getByRole('button', { name: 'Next day' }).click();
-      await page.getByRole('button', { name: new RegExp(`Open appointment details for ${escapeRegex(target.patientName)}`) }).first().click();
+      const heading = page.locator('.day-switcher h2');
+      for (let step = 0; step < daysAhead; step++) {
+        const previous = await heading.innerText();
+        await page.getByRole('button', { name: 'Next day' }).click();
+        await expect(heading).not.toHaveText(previous);
+      }
+      const card = page.locator('#appointment-' + target.id.replaceAll('-', ''));
+      await card.click();
       const details = page.getByRole('dialog', { name: 'Appointment Details' });
       const typeSelect = details.getByLabel('Appointment Type');
-      await expect(typeSelect).toHaveValue(target.appointmentType);
+      await expect(typeSelect).toHaveValue('Follow-up');
       await configureFault({ method: 'PATCH', path: `/api/v1/appointments/${target.id}/appointment-type`, status: 503, occurrences: 1 });
       await typeSelect.selectOption('Re-evaluation');
       await details.getByRole('button', { name: 'Save Type' }).click();
       await expect(details.getByRole('alert')).toContainText(/previous type is still in effect/i);
-      await expect(typeSelect).toHaveValue(target.appointmentType);
+      await expect(typeSelect).toHaveValue('Follow-up');
       const reloaded = (await listPatientAppointments(page, patient.id, day)).find(item => item.id === target.id)!;
       expect(reloaded.appointmentType).toBe(target.appointmentType);
       expect(reloaded.notes).toBe(target.notes);
       await details.getByRole('button', { name: 'Close appointment details' }).click();
-      return 'The controlled 503 produced visible feedback, reset the selector, and changed neither type nor unrelated notes.';
+      const filters = page.getByRole('button', { name: 'Filters', exact: true });
+      for (let cycle = 0; cycle < 3; cycle++) {
+        await expect(details).toHaveCount(0);
+        await expect(card).toBeFocused();
+        await filters.click();
+        await expect(filters).toHaveClass(/active/);
+        await filters.click();
+        await expect(filters).not.toHaveClass(/active/);
+        if (cycle === 2) break;
+        await card.click();
+        await expect(details).toBeVisible();
+        if (cycle === 0) await page.keyboard.press('Escape');
+        else await details.getByRole('button', { name: 'Close appointment details' }).click();
+      }
+      return 'The controlled 503 reset the selector and left stored data intact. Closing details restored focus and Filters after every attempt.';
     });
 
     await verifyWithEvidence(testInfo, ['LV-APPT-007', 'LV-XCUT-005'], 'A stale appointment-type PATCH is rejected without overwriting the newer type.', async () => {
       const secondContext = await browser.newContext();
       const secondPage = await secondContext.newPage();
       try {
-        await loginAs(secondPage, 'admin');
+        await loginAs(secondPage, 'admin', 'secondary');
         const first = (await listPatientAppointments(page, patient.id, day)).find(item => item.id === target.id)!;
         const second = (await listPatientAppointments(secondPage, patient.id, day)).find(item => item.id === target.id)!;
         const saved = await apiResponse(page, 'PATCH', `/api/v1/appointments/${target.id}/appointment-type`, {
@@ -623,6 +654,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       await retry.evaluate((button: HTMLButtonElement) => button.click());
       await expect(page.getByTestId('dashboard-error')).toHaveCount(0);
       await expect(page.getByTestId('dashboard-inline-error')).toHaveCount(0);
+      const emptyPt = await createAndApproveEmptyPt(page, clinician.clinicId);
       await loginWithCredentials(page, emptyPt.email, emptyPt.pin, 'pt');
       await gotoInteractive(page, '/dashboard');
       await expect(page.getByTestId('today-appointments-empty')).toBeVisible();
@@ -740,8 +772,9 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       await shoulder.click();
       await expect(shoulder).toHaveAttribute('aria-pressed', 'true');
 
-      await page.getByLabel('Medication Search').fill('Lipitor');
-      const medicationSection = page.getByLabel('Medication Search').locator('xpath=ancestor::section[1]');
+      const medicationSearch = page.getByRole('searchbox', { name: /^Medications\b/i });
+      await medicationSearch.fill('Lipitor');
+      const medicationSection = medicationSearch.locator('xpath=ancestor::section[1]');
       const lipitor = medicationSection.getByRole('button', { name: /Lipitor.*Atorvastatin/i });
       await lipitor.click();
       await expect(lipitor.first()).toHaveAttribute('aria-pressed', 'true');
@@ -751,9 +784,9 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       await expect(medicationSection.getByRole('button', { name: /Lipitor.*Atorvastatin/i })).toHaveAttribute('aria-pressed', 'false');
       await medicationSection.getByRole('button', { name: 'None', exact: true }).click();
 
-      await page.getByLabel('Assistive Devices').fill('cervical collar');
+      await page.getByRole('searchbox', { name: 'Assistive Devices', exact: true }).fill('cervical collar');
       await page.getByRole('button', { name: /Cervical collar/i }).click();
-      await expect(page.getByRole('button', { name: /Cervical collar/i }).first()).toHaveClass(/selected/);
+      await expect(page.getByRole('button', { name: /Cervical collar/i }).first()).toHaveAttribute('aria-pressed', 'true');
       return 'Shoulder context, catalog searches, selections, and medication None exclusivity updated visibly.';
     });
 
@@ -761,11 +794,11 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       const selectedLabels: string[] = [];
       const limitationRegion = page.getByRole('region', { name: 'Functional Activities Limited' });
       const categories = limitationRegion.locator('details.intake-card__accordion');
-      expect(await categories.count()).toBeGreaterThanOrEqual(5);
+      await expect(categories.nth(4)).toBeVisible();
       for (let index = 0; index < 5; index += 1) {
         const details = categories.nth(index);
         await expect(details, `functional limitation category ${index + 1}`).toBeVisible();
-        await details.locator('summary').click();
+        if (await details.getAttribute('open') === null) await details.locator('summary').click();
         const checkbox = details.locator('input[type="checkbox"]').first();
         const label = await checkbox.locator('xpath=..').innerText();
         selectedLabels.push(label.trim());
@@ -782,8 +815,8 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       await page.getByTestId('back-button').click();
       await expect(page.getByTestId('pain-assessment-step2')).toBeVisible();
       await expect(page.getByRole('button', { name: /Shoulder.*Front/i }).first()).toHaveAttribute('aria-pressed', 'true');
-      for (const selectedLabel of selectedLabels) {
-        await expect(page.getByLabel(selectedLabel, { exact: true })).toBeChecked();
+      for (const [index, selectedLabel] of selectedLabels.entries()) {
+        await expect(categories.nth(index).getByLabel(selectedLabel, { exact: true })).toBeChecked();
       }
       await expect(page.locator('#intake-current-level-of-function')).toHaveValue('Synthetic current function limitation.');
       await expect(page.locator('#intake-functional-limitations')).toHaveValue('Synthetic additional limitation.');
@@ -794,7 +827,9 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       await page.getByTestId('continue-button').click();
       await expect(page.getByTestId('pain-details-step')).toBeVisible();
       await page.getByPlaceholder('Search body parts').fill('Shoulder');
-      await page.getByRole('button', { name: 'Shoulder', exact: true }).first().click();
+      const shoulder = page.getByRole('button', { name: 'Shoulder', exact: true }).first();
+      if (await shoulder.getAttribute('aria-pressed') !== 'true') await shoulder.click();
+      await expect(shoulder).toHaveAttribute('aria-pressed', 'true');
       await page.getByLabel('Pain severity from 0 to 10').fill('4');
       await page.getByTestId('continue-button').click();
       await expect(page.getByTestId('outcome-measures-step')).toBeVisible();
@@ -821,6 +856,59 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       expect(projected!.groupNumber).toBe(`${fixturePrefix}-INTAKE-GROUP`);
       expect((projected as Policy & { deductibleAmount?: number }).deductibleAmount).toBe(1775);
       return 'Submission produced one pending provider identity for both roles and retained the omitted $1,775 deductible while updating intake-supplied policy fields.';
+    });
+  });
+
+  test('Rapid Progress answers survive ten immediate saves and full reloads', async ({ page }, testInfo) => {
+    await loginAs(page, 'pt');
+    const patient = await createSyntheticPatient(page, 'rapid-outcomes');
+    // An ankle visit issues both LEFS and FAAM. Never reuse an existing intake.
+    const draft = await createDraftNote(page, patient.id, 2, JSON.stringify({
+      schemaVersion: 2, noteType: 2, objective: { primaryBodyPart: 3 }
+    }));
+    const route = `/intake/${patient.id}?noteId=${draft.note!.id}`;
+    await verifyWithEvidence(testInfo, ['TC-203-03', 'TC-203-06'], 'Rapid LEFS and partial FAAM answers persist by item.', async () => {
+      await gotoInteractive(page, route);
+      for (const instrument of ['lefs', 'faam']) {
+        await page.locator(`[data-instrument="${instrument}"]`).check();
+      }
+      const lefs = page.locator('select[data-outcome-item^="lefs:"]');
+      const adl = page.locator('select[data-outcome-item^="faam:adl-"]');
+      await expect(lefs).toHaveCount(20);
+      await expect(adl).toHaveCount(21);
+      const values = () => page.locator('select[data-outcome-item]').evaluateAll(items =>
+        Object.fromEntries(items.map(item => [item.getAttribute('data-outcome-item'), (item as HTMLSelectElement).value])));
+      for (let trial = 0; trial < 10; trial++) {
+        // Alternate values to make stale answers from a previous pass detectable.
+        const moderate = trial % 2 === 1;
+        const expected = await page.locator('select[data-outcome-item]').evaluateAll((items, moderate) => {
+          const answerMap: Record<string, string> = {};
+          for (const element of items) {
+            const field = element as HTMLSelectElement;
+            const key = field.dataset.outcomeItem!;
+            const value = key.startsWith('lefs:') ? (moderate ? '2' : '1')
+              : key.startsWith('faam:adl-') ? (moderate ? '3' : '2') : '';
+            answerMap[key] = value;
+            if (value) {
+              field.value = value;
+              field.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+          return answerMap;
+        }, moderate);
+        await page.getByTestId('intake-save-partial').click();
+        await expect(page.getByText('Draft saved', { exact: true })).toBeVisible();
+        expect(await values()).toEqual(expected);
+        await page.reload();
+        await waitForAppInteractive(page);
+        await expect(lefs).toHaveCount(20);
+        await expect(adl).toHaveCount(21);
+        expect(await values()).toEqual(expected);
+        const choices = page.getByTestId('patient-outcome-choices');
+        await expect(choices).toContainText(moderate ? 'total: 40 points' : 'total: 20 points');
+        await expect(choices).toContainText(moderate ? 'adl: 75 %' : 'adl: 50 %');
+      }
+      return 'Ten save and reload cycles preserved 20 LEFS and 21 FAAM daily activity responses with matching scores. Sport items stayed blank.';
     });
   });
 
@@ -972,6 +1060,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       const remove = jointFor('Knee', 'Right').getByRole('button', { name: 'Remove assessment' });
       await remove.focus();
       await page.keyboard.press('Enter');
+      await expect(jointFor('Knee', 'Right')).toHaveCount(0);
       await saveDraftAndWait(page);
       await gotoInteractive(page, route + '?section=objective');
       await expect(jointFor('Knee', 'Right')).toHaveCount(0);
@@ -984,6 +1073,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       const leftStrength = page.getByRole('group', { name: 'Knee — Knee Flexion (Left)', exact: true });
       const rightStrength = page.getByRole('group', { name: 'Knee — Knee Flexion (Right)', exact: true });
       await leftStrength.getByRole('button', { name: 'Remove MMT' }).click();
+      await expect(leftStrength).toHaveCount(0);
       await saveDraftAndWait(page);
       await gotoInteractive(page, route + '?section=objective');
       await expect(leftStrength).toHaveCount(0);
@@ -998,6 +1088,18 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       await expect(review).toContainText('Synthetic joint check revised (Left)');
       await expect(review).toContainText(jointOptions[1]);
       await expect(review).toContainText('Cervical Joint mobility (Unsided)');
+      const [pdf] = await Promise.all([
+        page.waitForEvent('download'),
+        review.getByRole('button', { name: 'Export PDF', exact: true }).click()
+      ]);
+      try {
+        expect(pdf.suggestedFilename()).toBe('PTDoc-note.pdf');
+        const bytes = await readFile(await pdf.path());
+        expect(bytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+        expect(bytes.subarray(-1024).includes('%%EOF')).toBe(true);
+      } finally {
+        await pdf.delete();
+      }
 
       // Inspect an already-signed evaluation in the harness's disposable seeded database.
       const signedNotes = await apiJson<{ id: string; patientId: string }[]>(page, 'GET',
@@ -1132,6 +1234,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       await expect(page.getByRole('heading', { name: customName, exact: true })).toHaveCount(1);
       await page.getByRole('button', { name: 'Remove Pendulum Exercise' }).click();
       await page.getByRole('button', { name: `Remove ${customName}` }).click();
+      await expect(page.getByTestId('exercise-empty-state')).toBeVisible();
       await saveDraftAndWait(page);
       await page.reload();
       await openInterventions();
@@ -1181,7 +1284,7 @@ test.describe.serial('PTDoc fixable live-run blockers', () => {
       const secondContext = await browser.newContext();
       const secondPage = await secondContext.newPage();
       try {
-        await loginAs(secondPage, 'admin');
+        await loginAs(secondPage, 'admin', 'secondary');
         const first = await apiJson<TemplateVersion>(page, 'GET', `/api/v1/admin/note-templates/versions/${concurrencyDraft.id}`);
         const second = await apiJson<TemplateVersion>(secondPage, 'GET', `/api/v1/admin/note-templates/versions/${concurrencyDraft.id}`);
         const firstSchema = structuredClone(first.schema);
@@ -1310,18 +1413,18 @@ async function listPatientAppointments(page: import('@playwright/test').Page, pa
   return apiJson<Appointment[]>(page, 'GET', `/api/v1/appointments/by-patient/${patientId}?startDate=${day}&endDate=${day}`);
 }
 
-async function createAndApproveEmptyPt(page: import('@playwright/test').Page) {
-  const clinics = await apiJson<{ id: string }[]>(page, 'GET', '/api/v1/auth/clinics');
-  expect(clinics.length).toBeGreaterThan(0);
-  const pin = process.env.PTDOC_UI_QA_PIN;
-  if (!pin) throw new Error('PTDOC_UI_QA_PIN is required for the synthetic PT registration.');
+async function createAndApproveEmptyPt(page: import('@playwright/test').Page, clinicId: string) {
+  // A legacy seed PIN can be shorter than the current registration minimum.
+  // Only the new, disposable PT completes a first-login PIN change.
+  const generatePin = () => String(randomInt(100_000_000_000, 1_000_000_000_000));
+  let pin = generatePin();
   const email = `${fixturePrefix}.empty.pt@example.test`;
   const registration = await apiJson<{ userId?: string; status: string }>(page, 'POST', '/api/v1/auth/register', {
     fullName: `Live ${fixturePrefix} Empty PT`,
     email,
     dateOfBirth: '1990-01-15T00:00:00Z',
     roleKey: 'PT',
-    clinicId: clinics[0].id,
+    clinicId,
     pin,
     licenseNumber: `${fixturePrefix}-PT-LICENSE`.slice(0, 40),
     licenseState: 'NY'
@@ -1331,19 +1434,40 @@ async function createAndApproveEmptyPt(page: import('@playwright/test').Page) {
   await recordFixture('User', registration.userId!, 'Disposable database teardown');
   const approval = await apiJson<{ status: string }>(page, 'POST', `/api/v1/admin/registrations/${registration.userId}/approve`);
   expect(approval.status).toBe('Succeeded');
+  type SignIn = { status: string; userId?: string; role?: string; challengeToken?: string };
+  let result = await apiJson<SignIn>(page, 'POST', '/api/v1/auth/pin-login', { username: email, pin, clinicId });
+  if (result.status === 'RequiresPinChange' && result.challengeToken) {
+    const newPin = generatePin();
+    result = await apiJson<SignIn>(page, 'POST', '/api/v1/auth/pin-change', {
+      challengeToken: result.challengeToken, newPin
+    });
+    pin = newPin;
+  }
+  expect(result.status).toBe('Success');
+  expect(result.userId).toBe(registration.userId);
+  expect(result.role).toBe('PT');
   return { email, pin };
+}
+
+async function selectNewAppointmentType(dialog: import('@playwright/test').Locator, label: RegExp) {
+  const select = dialog.getByLabel('Appointment Type');
+  const option = select.locator('option').filter({ hasText: label });
+  await expect(option).toHaveCount(1);
+  // The clinic catalog uses GUID values. The fallback catalog uses form text.
+  const value = await option.getAttribute('value');
+  expect(value).toBeTruthy();
+  await select.selectOption(value!);
+  return value!;
 }
 
 async function openAppointmentAndAddPatient(page: import('@playwright/test').Page, suffix: string) {
   await newAppointmentButton(page).click();
   const dialog = page.getByRole('dialog', { name: 'New Appointment' });
-  const date = uniqueFutureDate();
+  const { day: date } = nextClinicWeekday();
   const time = '13:30';
   const duration = '60';
-  const appointmentTypeLabel = 'Re-evaluation';
   const note = `${fixturePrefix}-${suffix}-latest-note`;
-  await dialog.getByLabel('Appointment Type').selectOption({ label: appointmentTypeLabel });
-  const appointmentType = await dialog.getByLabel('Appointment Type').inputValue();
+  const appointmentType = await selectNewAppointmentType(dialog, /^Re-evaluation$/i);
   await dialog.getByLabel('Date').fill(date);
   await dialog.getByLabel('Time').fill(time);
   await dialog.getByLabel('Duration (minutes)').selectOption(duration);
@@ -1390,12 +1514,12 @@ async function expectIntakeDraft(page: import('@playwright/test').Page, patientI
   return draft!;
 }
 
-async function createDraftNote(page: import('@playwright/test').Page, patientId: string, noteType: number) {
+async function createDraftNote(page: import('@playwright/test').Page, patientId: string, noteType: number, contentJson = '{}') {
   const operation = await apiJson<NoteOperation>(page, 'POST', '/api/v1/notes/', {
     patientId,
     noteType,
     isReEvaluation: false,
-    contentJson: '{}',
+    contentJson,
     dateOfService: new Date().toISOString(),
     cptCodesJson: '[]'
   });
@@ -1405,25 +1529,7 @@ async function createDraftNote(page: import('@playwright/test').Page, patientId:
   return operation;
 }
 
-async function saveDraftAndWait(page: import('@playwright/test').Page) {
-  const save = page.getByTestId('footer-save');
-  if (await save.isEnabled()) {
-    await save.click();
-  }
-  await expect(page.getByTestId('footer-state-label')).toContainText(/Saved|All changes saved/i);
-}
-
 function uniqueNpi(offset: number) {
   const seed = (Date.now() + offset) % 1_000_000_000;
   return `1${String(seed).padStart(9, '0')}`;
-}
-
-function uniqueFutureDate() {
-  const date = new Date();
-  date.setDate(date.getDate() + 1);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
-function escapeRegex(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

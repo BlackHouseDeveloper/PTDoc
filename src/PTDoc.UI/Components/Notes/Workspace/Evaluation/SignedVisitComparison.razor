@@ -1,0 +1,48 @@
+@namespace PTDoc.UI.Components.Notes.Workspace.Evaluation
+@using PTDoc.Application.Notes.Workspace
+
+<section aria-label="@Title" class="note-workspace__seed-summary-copy">
+    <h3 class="note-workspace__seed-summary-title">@Title</h3>
+    @if (Visit is null)
+    {
+        <p>No matching signed note was found.</p>
+    }
+    else
+    {
+        <p>Signed @WorkspaceNoteTypeMapper.ToWorkspaceNoteType(Visit.NoteType) · @Visit.DateOfService.ToString("MMM d, yyyy")</p>
+        @if (Visit.Diagnoses.Count > 0)
+        {
+            <p><strong>Diagnoses</strong> @(string.Join(", ", Visit.Diagnoses))</p>
+        }
+        @if (!string.IsNullOrWhiteSpace(Visit.Assessment))
+        {
+            <p><strong>Assessment</strong> @Visit.Assessment</p>
+        }
+        @if (!string.IsNullOrWhiteSpace(Visit.TreatmentResponse))
+        {
+            <p><strong>Treatment response</strong> @Visit.TreatmentResponse</p>
+        }
+        @if (Visit.Measurements.Count > 0)
+        {
+            <ul aria-label="Recorded measurements">
+                @foreach (var measurement in Visit.Measurements)
+                {
+                    <li>@measurement</li>
+                }
+            </ul>
+        }
+        @if (Visit.Goals.Count > 0)
+        {
+            <p><strong>Goals</strong> @(string.Join(" · ", Visit.Goals))</p>
+        }
+        @if (!string.IsNullOrWhiteSpace(Visit.PlanOfCare))
+        {
+            <p><strong>Plan of care</strong> @Visit.PlanOfCare</p>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public SignedVisitSummary? Visit { get; set; }
+}

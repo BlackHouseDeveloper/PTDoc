@@ -11,6 +11,21 @@ public sealed class DocumentationComplianceSettingsTests : TestContext
     public DocumentationComplianceSettingsTests() => JSInterop.Mode = JSRuntimeMode.Loose;
 
     [Fact]
+    public void IconMasks_UseTheStaticAssetRootFromEveryTab()
+    {
+        var cut = RenderComponent<DocumentationComplianceSettings>();
+        foreach (var tab in new[] { "hard-stops", "progress-notes", "poc-tracking", "note-behavior" })
+        {
+            cut.Find($"#{tab}-tab").Click();
+            var icons = cut.FindAll(".documentation-icon");
+            Assert.NotEmpty(icons);
+            Assert.All(icons, icon => Assert.StartsWith(
+                "--documentation-icon: url('/_content/PTDoc.UI/images/settings/documentation-",
+                icon.GetAttribute("style") ?? string.Empty));
+        }
+    }
+
+    [Fact]
     public void Tabs_UseRovingTabStopAndArrowHomeEndNavigation()
     {
         var cut = RenderComponent<DocumentationComplianceSettings>();

@@ -1590,10 +1590,23 @@ public sealed class NoteWorkspaceApiServiceTests
     }
 
     [Fact]
+    public async Task EncounterSeed_ConflictingActivityHistoryDoesNotOfferAReplacement()
+    {
+        var service = CreateService(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = new StringContent("""{"error":"Reload the latest draft. No answers were replaced."}""")
+        }));
+        var result = await service.GetEncounterEvaluationSeedAsync(Guid.NewGuid(), Guid.NewGuid());
+        Assert.False(result.Success);
+        Assert.False(result.HasSeed);
+        Assert.Contains("No answers were replaced", result.ErrorMessage);
+    }
+
+    [Fact]
     public async Task ExportPdfAsync_ReturnsPdfBytesAndHeaders()
     {
         var noteId = Guid.NewGuid();
-        var expectedBytes = Encoding.UTF8.GetBytes("pdf-bytes");
+        var expectedBytes = Encoding.UTF8.GetBytes("%PDF-1.7\n%%EOF");
 
         var handler = new StubHttpMessageHandler(request =>
         {
@@ -1621,6 +1634,26 @@ public sealed class NoteWorkspaceApiServiceTests
         Assert.Equal("signed-note.pdf", result.FileName);
         Assert.Equal("application/pdf", result.ContentType);
         Assert.Equal(expectedBytes, result.Content);
+    }
+
+    [Theory]
+    [InlineData("text/html", "%PDF-1.7")]
+    [InlineData(null, "%PDF-1.7")]
+    [InlineData("application/pdf", "")]
+    [InlineData("application/pdf", "<html>Log in</html>")]
+    public async Task ExportPdfAsync_RejectsMissingOrInvalidPdf(string? mediaType, string body)
+    {
+        var service = CreateService(new StubHttpMessageHandler(_ =>
+        {
+            var content = new ByteArrayContent(Encoding.UTF8.GetBytes(body));
+            if (mediaType is not null)
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }));
+
+        var result = await service.ExportPdfAsync(Guid.NewGuid());
+        Assert.False(result.Success);
+        Assert.Contains("did not return a PDF", result.ErrorMessage);
     }
 
     [Fact]

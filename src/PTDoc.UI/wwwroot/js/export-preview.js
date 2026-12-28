@@ -7,7 +7,11 @@ export async function downloadStreamFile(fileName, contentType, streamReference)
     link.rel = "noopener";
     link.href = href;
     document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(href), 0);
+    try {
+        link.click();
+    } finally {
+        link.remove();
+        // Give the browser time to consume the Blob before releasing its URL.
+        window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+    }
 }

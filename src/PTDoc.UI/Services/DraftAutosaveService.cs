@@ -115,7 +115,9 @@ public sealed class DraftAutosaveService : IAsyncDisposable
             try
             {
                 await Task.Delay(DebounceInterval, token);
-                await SaveIfNeededAsync(token);
+                // A new edit may cancel a queued timer, but must not discard the
+                // version returned by an already dispatched write.
+                await SaveIfNeededAsync(token, debounceOnly: true);
             }
             catch (OperationCanceledException)
             {
@@ -146,7 +148,7 @@ public sealed class DraftAutosaveService : IAsyncDisposable
         }
     }
 
-    private async Task<bool> SaveIfNeededAsync(CancellationToken cancellationToken)
+    private async Task<bool> SaveIfNeededAsync(CancellationToken cancellationToken, bool debounceOnly = false)
     {
         if (_discarded || !IsDirty || _saveAsync is null || _canSave?.Invoke() == false)
         {
@@ -154,7 +156,8 @@ public sealed class DraftAutosaveService : IAsyncDisposable
         }
 
         await _saveGate.WaitAsync(cancellationToken);
-        using var activeSaveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
+        using var activeSaveCts = CancellationTokenSource.CreateLinkedTokenSource(
+            debounceOnly ? CancellationToken.None : cancellationToken, _lifetimeCts.Token);
         try
         {
             if (_discarded || !IsDirty || _saveAsync is null || _canSave?.Invoke() == false)

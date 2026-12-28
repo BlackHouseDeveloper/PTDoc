@@ -1153,6 +1153,52 @@ public sealed class NoteWorkspacePageTests : TestContext
     }
 
     [Fact]
+    public void ReEvaluationAppointment_SavesAsEvaluationWithoutStandaloneIntakePrefill()
+    {
+        var patientId = Guid.NewGuid();
+        var appointmentId = Guid.NewGuid();
+        var patients = new Mock<IPatientService>(MockBehavior.Strict);
+        patients.Setup(p => p.GetByIdAsync(patientId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PatientResponse { Id = patientId, FirstName = "Synthetic", LastName = "Return" });
+        var notes = new Mock<INoteWorkspaceService>(MockBehavior.Strict);
+        notes.Setup(s => s.GetReEvaluationComparisonAsync(patientId, It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReEvaluationComparison(
+                new SignedVisitSummary(Guid.NewGuid(), NoteType.Evaluation, new DateTime(2026, 3, 1),
+                    "Synthetic baseline", null, null, [], [], ["Knee flexion 80 degrees"]),
+                new SignedVisitSummary(Guid.NewGuid(), NoteType.Daily, new DateTime(2026, 3, 8),
+                    null, "Synthetic prior response", null, [], [], [])));
+        notes.Setup(s => s.SaveDraftAsync(It.IsAny<NoteWorkspaceDraft>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NoteWorkspaceSaveResult { Success = true, NoteId = Guid.NewGuid(), Status = NoteStatus.Draft });
+        Services.AddAuthorizationCore();
+        Services.AddSingleton<AuthenticationStateProvider>(new TestAuthenticationStateProvider(Roles.PT));
+        Services.AddSingleton(patients.Object);
+        Services.AddSingleton(notes.Object);
+        Services.AddSingleton(Mock.Of<IAiClinicalGenerationService>());
+        Services.AddSingleton(new DraftAutosaveService());
+        Services.GetRequiredService<NavigationManager>().NavigateTo(
+            $"/patient/{patientId}/new-note?noteType=Evaluation%20Note&appointmentId={appointmentId:D}&isReEvaluation=true");
+
+        var cut = RenderComponent<global::PTDoc.UI.Pages.Patient.NoteWorkspacePage>(p =>
+            p.Add(c => c.PatientId, patientId.ToString()));
+        cut.WaitForAssertion(() => Assert.Contains("Re-evaluation", cut.Markup));
+        var comparison = cut.Find("[data-testid='re-evaluation-comparison']");
+        Assert.Contains("Evaluation baseline", comparison.TextContent);
+        Assert.Contains("Synthetic baseline", comparison.TextContent);
+        Assert.Contains("Knee flexion 80 degrees", comparison.TextContent);
+        Assert.Contains("Prior status", comparison.TextContent);
+        Assert.Contains("Synthetic prior response", comparison.TextContent);
+        Assert.Empty(comparison.QuerySelectorAll("input, textarea, select, [contenteditable]"));
+        cut.Find("[data-testid='footer-save']").Click();
+        cut.WaitForAssertion(() => notes.Verify(s => s.SaveDraftAsync(It.Is<NoteWorkspaceDraft>(d =>
+            d.IsReEvaluation && d.AppointmentId == appointmentId && d.WorkspaceNoteType == "Evaluation Note" &&
+            string.IsNullOrEmpty(d.Payload.Assessment.AssessmentNarrative) &&
+            string.IsNullOrEmpty(d.Payload.DailyTreatment.ResponseToTreatment)),
+            It.IsAny<CancellationToken>()), Times.Once));
+        notes.Verify(s => s.GetEvaluationSeedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        notes.Verify(s => s.GetCarryForwardSeedAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public void AppointmentDailyFallback_WithoutCarryForward_UsesEvaluationSeedAndPreservesAppointmentContext()
     {
         var patientId = Guid.NewGuid();
@@ -2242,6 +2288,8 @@ public sealed class NoteWorkspacePageTests : TestContext
         patientService.Setup(service => service.GetByIdAsync(patientId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PatientResponse { Id = patientId, FirstName = "Synthetic", LastName = "Wording" });
         var noteWorkspaceService = new Mock<INoteWorkspaceService>(MockBehavior.Strict);
+        noteWorkspaceService.Setup(service => service.GetReEvaluationComparisonAsync(patientId, It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReEvaluationComparison(null, null));
         noteWorkspaceService.Setup(service => service.LoadAsync(patientId, noteId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new NoteWorkspaceLoadResult
             {
@@ -2296,6 +2344,8 @@ public sealed class NoteWorkspacePageTests : TestContext
 
         var assessment = Assert.IsType<AssessmentGenerationRequest>(assessmentRequest);
         var prognosis = Assert.IsType<PrognosisGenerationRequest>(prognosisRequest);
+        noteWorkspaceService.Verify(service => service.GetReEvaluationComparisonAsync(
+            patientId, It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()), isReEvaluation ? Times.Once() : Times.Never());
         foreach (var inputs in new[] { assessment.SubjectiveInputs, prognosis.StructuredInputs })
         {
             var flatInput = inputs.First(input => input.Label == "Functional limitations");

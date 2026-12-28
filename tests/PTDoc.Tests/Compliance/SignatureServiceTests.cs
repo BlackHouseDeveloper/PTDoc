@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
 using Moq;
 using PTDoc.Application.Compliance;
+using PTDoc.Application.Intake;
 using PTDoc.Application.Notes.Workspace;
 using PTDoc.Application.Services;
 using PTDoc.Core.Models;
@@ -164,6 +165,85 @@ public sealed class SignatureServiceTests : IDisposable
             Assert.Equal(expectedOutcomes, JsonSerializer.Serialize(savedPayload.Objective.OutcomeMeasures, options));
             Assert.Empty(await _context.OutcomeMeasureResults.ToListAsync());
         }
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("standalone")]
+    [InlineData("other-note")]
+    [InlineData("other-patient")]
+    [InlineData("other-clinic")]
+    [InlineData("initial-evaluation")]
+    [InlineData("wrong-definition")]
+    [InlineData("wrong-version")]
+    [InlineData("unlocked")]
+    [InlineData("unsubmitted")]
+    [InlineData("invalid-consents")]
+    [InlineData("missing-hipaa")]
+    [InlineData("missing-treatment")]
+    [InlineData("missing-attestation")]
+    [InlineData("hipaaAcknowledged")]
+    [InlineData("treatmentConsentAccepted")]
+    [InlineData("finalAttestationAccepted")]
+    [InlineData("phiReleaseAuthorized")]
+    [InlineData("valid")]
+    public async Task SignNote_ReEvaluationRequiresCurrentEncounterConsent(string scenario)
+    {
+        var signer = await CreateUserAsync(Roles.PT);
+        var patient = await CreatePatientAsync();
+        var note = await CreateNoteAsync(patient.Id, NoteType.Evaluation, CreateWorkspaceNoteContentWithDiagnosis());
+        note.IsReEvaluation = true;
+        var consent = new IntakeConsentPacket
+        {
+            HipaaAcknowledged = scenario != "missing-hipaa",
+            TreatmentConsentAccepted = scenario != "missing-treatment",
+            FinalAttestationAccepted = scenario != "missing-attestation",
+            PhiReleaseAuthorized = true
+        };
+        var response = JsonSerializer.Serialize(new IntakeResponseDraft
+        {
+            IntakeFlowVersion = scenario == "wrong-version" ? 99 : IntakeQuestionnaireDefinitions.EvaluationFlowVersion,
+            ConsentPacket = consent
+        });
+        // The locked response still shows acceptance after a later written revocation.
+        if (scenario is "hipaaAcknowledged" or "treatmentConsentAccepted" or "finalAttestationAccepted" or "phiReleaseAuthorized")
+            Assert.True(IntakeConsentJson.ApplyWrittenRevocation(consent, [scenario], DateTime.UtcNow).IsValid);
+
+        if (scenario != "missing")
+        {
+            _context.IntakeForms.Add(new IntakeForm
+            {
+                PatientId = scenario == "other-patient" ? Guid.NewGuid() : patient.Id,
+                ClinicId = scenario == "other-clinic" ? Guid.NewGuid() : note.ClinicId,
+                EncounterNoteId = scenario == "standalone" ? null : scenario == "other-note" ? Guid.NewGuid() : note.Id,
+                EncounterIsReEvaluation = scenario != "initial-evaluation",
+                QuestionnaireDefinitionId = IntakeQuestionnaireDefinitions.ForNoteType(
+                    scenario == "wrong-definition" ? NoteType.ProgressNote : NoteType.Evaluation),
+                IsLocked = scenario != "unlocked",
+                SubmittedAt = scenario == "unsubmitted" ? null : DateTime.UtcNow,
+                ResponseJson = response,
+                Consents = scenario == "invalid-consents" ? "{" : IntakeConsentJson.Serialize(consent)
+            });
+        }
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+
+        var result = await _signatureService.SignNoteAsync(note.Id, signer.Id, Roles.PT, true, true);
+        var saved = await _context.ClinicalNotes.AsNoTracking().SingleAsync();
+        if (scenario is "valid" or "phiReleaseAuthorized")
+        {
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal(NoteStatus.Signed, saved.NoteStatus);
+            Assert.Single(await _context.Signatures.ToListAsync());
+            return;
+        }
+
+        Assert.False(result.Success);
+        Assert.Contains("submitted full intake", result.ErrorMessage);
+        Assert.Equal(NoteStatus.Draft, saved.NoteStatus);
+        Assert.Equal(note.ContentJson, saved.ContentJson);
+        Assert.Empty(await _context.Signatures.ToListAsync());
+        _mockAuditService.Verify(a => a.LogSignatureEventAsync(It.IsAny<AuditEvent>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -823,8 +903,10 @@ public sealed class SignatureServiceTests : IDisposable
         Assert.Equal("Cannot create addendum of addendum", result.ErrorMessage);
     }
 
-    [Fact]
-    public async Task SignNote_Addendum_SignsIndependentlyWithoutAlteringOriginal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SignNote_Addendum_SignsIndependentlyWithoutAlteringOriginal(bool reEvaluation)
     {
         var signer = await CreateUserAsync(Roles.PT);
         var patient = await CreatePatientAsync();
@@ -833,6 +915,7 @@ public sealed class SignatureServiceTests : IDisposable
             Id = Guid.NewGuid(),
             PatientId = patient.Id,
             NoteType = NoteType.Evaluation,
+            IsReEvaluation = reEvaluation,
             DateOfService = DateTime.UtcNow.Date,
             ContentJson = "{\"assessment\":\"original\"}",
             LastModifiedUtc = DateTime.UtcNow,
@@ -870,6 +953,7 @@ public sealed class SignatureServiceTests : IDisposable
         var signedAddendum = await _context.ClinicalNotes.FindAsync(addendumResult.AddendumId.Value);
         Assert.NotNull(signedAddendum);
         Assert.True(signedAddendum!.IsAddendum);
+        Assert.Equal(reEvaluation, signedAddendum.IsReEvaluation);
         Assert.Equal(NoteStatus.Signed, signedAddendum.NoteStatus);
         Assert.Equal(signResult.SignatureHash, signedAddendum.SignatureHash);
 

@@ -729,7 +729,11 @@ public abstract class LoginBase : ComponentBase, IDisposable
         errorMessage = null;
         isPendingApprovalNotice = false;
 
-        if (uri.Contains("auth_unavailable=1", StringComparison.OrdinalIgnoreCase))
+        if (TryGetQueryParameter(uri, "auth_rate_limited", out var limited) && limited == "1")
+        {
+            errorMessage = "Too many sign-in attempts. Wait a few minutes before trying again.";
+        }
+        else if (uri.Contains("auth_unavailable=1", StringComparison.OrdinalIgnoreCase))
         {
             errorMessage = "Authentication service is currently unavailable. Please try again in a moment.";
         }

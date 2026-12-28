@@ -16,6 +16,33 @@ namespace PTDoc.Tests.Integration;
 [Trait("Category", "CoreCi")]
 public sealed class WebLoginEndpointIntegrationTests
 {
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, "auth_rate_limited=1")]
+    [InlineData(HttpStatusCode.Unauthorized, "error=1")]
+    public async Task AuthLogin_DistinguishesThrottlingFromInvalidCredentials(HttpStatusCode status, string flag)
+    {
+        var api = new RecordingHttpClientFactory(_ => new HttpResponseMessage(status));
+        await using var factory = new PTDocWebFactory(api);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            BaseAddress = new Uri("https://localhost")
+        });
+        const string clinic = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        using var response = await client.PostAsync("/auth/login", new FormUrlEncodedContent(new Dictionary<string, string?>
+        {
+            ["username"] = "synthetic.user",
+            ["pin"] = "1234",
+            ["returnUrl"] = "/patients",
+            ["clinicId"] = clinic
+        }));
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal($"/login?{flag}&ReturnUrl=%2Fpatients&clinicId={clinic}", response.Headers.Location?.OriginalString);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        Assert.Single(api.RequestPayloads);
+    }
+
     [Fact]
     public async Task AuthLogin_DoesNotTreatPinAsUsername_WhenUsernameIsMissing()
     {

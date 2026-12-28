@@ -562,7 +562,7 @@ public sealed class AppointmentComponentsTests : TestContext
 
     [Theory]
     [InlineData("Initial Evaluation", "Evaluation Note")]
-    [InlineData("Re-Evaluation", "Progress Note")]
+    [InlineData("Re-Evaluation", "Evaluation Note")]
     [InlineData("Discharge", "Discharge Note")]
     [InlineData("Follow Up", "Daily Treatment Note")]
     [InlineData("Wellness Visit", "Daily Treatment Note")]
@@ -573,7 +573,7 @@ public sealed class AppointmentComponentsTests : TestContext
 
     [Theory]
     [InlineData("Initial Evaluation", "Evaluation Note", false)]
-    [InlineData("Re-Evaluation", "Progress Note", false)]
+    [InlineData("Re-Evaluation", "Evaluation Note", false)]
     [InlineData("Discharge", "Discharge Note", false)]
     [InlineData("Follow Up", "Daily Treatment Note", true)]
     [InlineData("Wellness Visit", "Daily Treatment Note", true)]
@@ -587,6 +587,7 @@ public sealed class AppointmentComponentsTests : TestContext
 
         Assert.Equal(expectedNoteType, result.WorkspaceNoteType);
         Assert.Equal(expectedEvaluationFallback, result.AllowEvaluationFallback);
+        Assert.Equal(appointmentType == "Re-Evaluation", result.IsReEvaluation);
     }
 
     [Fact]

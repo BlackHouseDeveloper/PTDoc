@@ -16,7 +16,7 @@
 
 <PageTitle>Appointments - PTDoc</PageTitle>
 
-<div class="appointments-page"
+<div class="appointments-page" data-modal-isolation-owner="blazor"
      aria-hidden="@GetAppointmentsPageAriaHidden()"
      inert="@(IsAnyModalOpen ? string.Empty : null)">
     <GlobalPageHeader OnPrimaryAction="HandleNewAppointment" />
@@ -86,7 +86,7 @@
 
 <!-- New Appointment Modal -->
 <NewAppointmentModal @key="appointmentFormInitialValues"
-                    IsOpen="@isNewAppointmentModalOpen"
+                    IsOpen="@ShowNewAppointmentModal"
                     IsOpenChanged="@HandleNewAppointmentModalChanged"
                     IsSuspended="@IsNewAppointmentModalSuspended"
                     Title="@(isRescheduleMode ? "Edit Appointment" : "New Appointment")"
@@ -191,8 +191,11 @@
     private bool isPreparingPendingSendIntake;
     private bool isResumingAppointmentModalAfterChild;
 
+    // A click during startup must use the same visit type IDs before and after Add Patient.
+    private bool visitTypesLoaded;
+    private bool ShowNewAppointmentModal => isNewAppointmentModalOpen && visitTypesLoaded;
     private bool IsAnyModalOpen =>
-        isNewAppointmentModalOpen
+        ShowNewAppointmentModal
         || isAddPatientModalOpen
         || isSendIntakeModalOpen
         || isAppointmentDetailModalOpen
@@ -228,6 +231,7 @@
         ApplyRouteQuery();
         await LoadPatientsAsync();
         await LoadVisitTypesAsync();
+        visitTypesLoaded = true;
         await LoadAppointmentsAsync();
     }
 
@@ -543,6 +547,7 @@
 
     private void HandleAppointmentSelected(AppointmentDetailViewModel appointment)
     {
+        slotFocusTarget = $"appointment-{appointment.AppointmentId:N}";
         selectedAppointmentDetail = appointment;
         isAppointmentDetailModalOpen = true;
     }
@@ -1095,13 +1100,19 @@
         }
 
         var noteIntent = AppointmentVisitNoteTypeResolver.ResolveIntent(selectedAppointmentDetail.AppointmentType);
+        if (noteIntent.IsReEvaluation && currentUser.IsInRole(Roles.PTA))
+        {
+            ToastService.ShowWarning("A physical therapist must start a Re-evaluation.");
+            return;
+        }
         var encodedNoteType = Uri.EscapeDataString(noteIntent.WorkspaceNoteType);
         var encodedAppointmentId = Uri.EscapeDataString(selectedAppointmentDetail.AppointmentId.ToString("D"));
         var encodedDateOfService = Uri.EscapeDataString(selectedAppointmentDetail.AppointmentDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        var evaluationQuery = noteIntent.IsReEvaluation ? "&isReEvaluation=true" : string.Empty;
         var fallbackQuery = noteIntent.AllowEvaluationFallback ? "&allowEvaluationFallback=true" : string.Empty;
 
         await HandleAppointmentDetailModalChanged(false);
-        NavigationManager.NavigateTo($"/patient/{patientRecordId}/new-note?noteType={encodedNoteType}&appointmentId={encodedAppointmentId}&dateOfService={encodedDateOfService}{fallbackQuery}");
+        NavigationManager.NavigateTo($"/patient/{patientRecordId}/new-note?noteType={encodedNoteType}&appointmentId={encodedAppointmentId}&dateOfService={encodedDateOfService}{evaluationQuery}{fallbackQuery}");
     }
 
     private async Task HandleEditAppointmentAsync()

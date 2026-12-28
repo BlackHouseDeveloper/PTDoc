@@ -56,13 +56,13 @@
         <div class="intake-step-shell__group-stack">
             @foreach (var group in FilteredGroups)
             {
-                <div class="intake-step-shell__group">
+                <div @key="group.Title" class="intake-step-shell__group">
                     <h4>@group.Title</h4>
                     <div class="intake-step-shell__chip-list">
                         @foreach (var item in group.Items)
                         {
                             var isSelected = IsBodyPartSelected(item.Id);
-                            <button type="button"
+                            <button @key="item.Id" type="button" aria-pressed="@(isSelected ? "true" : "false")"
                                     class="intake-step-shell__chip @(isSelected ? "intake-step-shell__chip--selected" : "")"
                                     @onclick="() => ToggleBodyPartAsync(item)">
                                 @item.Label

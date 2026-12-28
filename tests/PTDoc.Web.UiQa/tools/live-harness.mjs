@@ -6,6 +6,16 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+export function liveRunOptions(args) {
+  const buildConfiguration = args.includes('--release') ? 'Release' : 'Debug';
+  return {
+    buildConfiguration,
+    hostArgs: ['run', '--no-build', '--configuration', buildConfiguration],
+    sessionBoundary: args.includes('--session-boundary'),
+    playwrightArgs: args.filter(arg => arg !== '--release' && arg !== '--session-boundary')
+  };
+}
+
 export async function allocateLoopbackPort() {
   const server = createServer();
   await new Promise((resolve, reject) => {
@@ -120,7 +130,7 @@ export function sanitizeLog(value) {
     .replace(/("(?:pin|otp|token|inviteUrl|destination)"\s*:\s*")[^"]*(")/gi, '$1[REDACTED]$2');
 }
 
-export async function writeEvidenceIndex(artifactDirectory, runId) {
+export async function writeEvidenceIndex(artifactDirectory, runId, exitCode) {
   const evidencePath = path.join(artifactDirectory, 'evidence.jsonl');
   const records = await readJsonLines(evidencePath);
   const lines = [
@@ -128,6 +138,11 @@ export async function writeEvidenceIndex(artifactDirectory, runId) {
     '',
     `Run ID: \`${runId}\``,
     '',
+    exitCode === 0
+      ? 'Playwright completed successfully. Check the individual dispositions for blocked items.'
+      : `**Playwright failed (exit ${exitCode}).** See [playwright.log](playwright.log) for failures and tests that did not run.`,
+    '',
+    ...(records.length ? [] : ['No checklist entries were recorded during this run.', '']),
     '| Checklist ID | Disposition | Role | Route | Expected | Observed | Evidence |',
     '| --- | --- | --- | --- | --- | --- | --- |'
   ];

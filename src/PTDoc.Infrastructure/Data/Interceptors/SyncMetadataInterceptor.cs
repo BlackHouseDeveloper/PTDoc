@@ -49,9 +49,9 @@ public class SyncMetadataInterceptor : SaveChangesInterceptor
 
         foreach (var entry in entries)
         {
-            // A sync-only acknowledgement preserves the version loaded by an open chart or encounter wizard.
+            // A sync-only acknowledgement preserves the version held by an open editor.
             if (entry.State == EntityState.Modified
-                && entry.Entity is (Patient { SyncState: SyncState.Synced } or IntakeForm { EncounterNoteId: not null })
+                && entry.Entity is (Patient { SyncState: SyncState.Synced } or ClinicalNote { SyncState: SyncState.Synced } or IntakeForm { EncounterNoteId: not null })
                 && entry.Properties.Where(property => property.IsModified)
                     .All(property => property.Metadata.Name == nameof(ISyncTrackedEntity.SyncState)))
             {
@@ -81,7 +81,7 @@ public class SyncMetadataInterceptor : SaveChangesInterceptor
             {
                 entry.Entity.SyncState = SyncState.Pending;
             }
-            if (entry.State == EntityState.Modified && entry.Entity is Patient { SyncState: SyncState.Pending })
+            if (entry.State == EntityState.Modified && entry.Entity is (Patient or ClinicalNote) && entry.Entity.SyncState == SyncState.Pending)
             {
                 // A worker may have acknowledged the previous version since this context loaded it.
                 entry.Property(entity => entity.SyncState).IsModified = true;

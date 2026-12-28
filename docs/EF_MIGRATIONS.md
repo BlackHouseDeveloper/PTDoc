@@ -7,6 +7,17 @@ Migrations are split into provider-specific assemblies (Sprint B architecture).
 The `ApplicationDbContext` lives in `PTDoc.Infrastructure`; migrations live in
 separate class library projects, one per provider.
 
+## SQLite visit type IDs
+
+`20261223010000_NormalizeVisitTypeIds` repairs the lowercase GUID text written
+by the clinic settings backfill. SQLite compares text keys by case and EF binds
+GUIDs in uppercase. The migration updates `VisitTypes.Id` and linked
+`Appointments.VisitTypeId` in one transaction with deferred foreign-key checks.
+It keeps the same GUIDs, clinic ownership and null links. A downgrade retains
+the corrected spelling. SQL Server and PostgreSQL use native UUID types and
+need no change. The local browser harness applies this migration to its
+disposable SQLite copy on startup.
+
 ## Plan 05 organization migration
 
 `20261103030000_AddOrganizationMemberships` adds organizations, organization/clinic

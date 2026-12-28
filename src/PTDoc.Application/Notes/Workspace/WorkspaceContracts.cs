@@ -672,6 +672,20 @@ public sealed class NoteWorkspaceV2EvaluationSeedResponse
     public NoteWorkspaceV2Payload Payload { get; set; } = new();
 }
 
+// Comparison data is a read model only. Never merge it into the new workspace or intake.
+public sealed record ReEvaluationComparison(SignedVisitSummary? Baseline, SignedVisitSummary? PriorStatus);
+
+public sealed record SignedVisitSummary(
+    Guid NoteId,
+    NoteType NoteType,
+    DateTime DateOfService,
+    string? Assessment,
+    string? TreatmentResponse,
+    string? PlanOfCare,
+    IReadOnlyList<string> Diagnoses,
+    IReadOnlyList<string> Goals,
+    IReadOnlyList<string> Measurements);
+
 public sealed class NoteWorkspaceV2CarryForwardResponse
 {
     public Guid PatientId { get; set; }

@@ -418,7 +418,8 @@
 
     private static int ParseInt(object? value, int fallback) => int.TryParse(value?.ToString(), out var parsed) ? parsed : fallback;
     private static bool ParseBool(object? value) => value is bool boolean ? boolean : bool.TryParse(value?.ToString(), out var parsed) && parsed;
-    private static string DocumentationIcon(string name) => $"_content/PTDoc.UI/images/settings/documentation-{name}.svg";
+    // CSS masks resolve URLs relative to the scoped stylesheet under /_content/PTDoc.UI/.
+    private static string DocumentationIcon(string name) => $"/_content/PTDoc.UI/images/settings/documentation-{name}.svg";
     private static string IconStyle(string iconPath) => $"--documentation-icon: url('{iconPath}')";
     private static string GetPanelId(DocumentationTab tab) => Tabs.First(item => item.Tab == tab).PanelId;
     private static string GetTabId(DocumentationTab tab) => Tabs.First(item => item.Tab == tab).TabId;

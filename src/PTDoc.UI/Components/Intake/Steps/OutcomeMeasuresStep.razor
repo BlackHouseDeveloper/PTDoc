@@ -9,7 +9,7 @@
         </div>
     </div>
 
-    <PatientOutcomeFields Value="@State.PatientOutcomes" ValueChanged="OutcomesChangedAsync" />
+    <PatientOutcomeFields Value="@State.PatientOutcomes" OnEdit="OnOutcomeEdit" IsReadOnly="@State.IsLocked" />
 
     @if (State.PatientOutcomes is null)
     {
@@ -136,11 +136,7 @@
     [Parameter] public EventCallback OnContinue { get; set; }
     [Parameter] public EventCallback OnStateChanged { get; set; }
 
-    private Task OutcomesChangedAsync(PTDoc.Application.Outcomes.IntakePatientOutcomes value)
-    {
-        State.PatientOutcomes = value;
-        return NotifyChangedAsync();
-    }
+    [Parameter] public EventCallback<PatientOutcomeEdit> OnOutcomeEdit { get; set; }
 
     private bool IsSkipped => State.InitialOutcomeMeasureReports.Count == 1
         && State.InitialOutcomeMeasureReports[0].Skipped;
