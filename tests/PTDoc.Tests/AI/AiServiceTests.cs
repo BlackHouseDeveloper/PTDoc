@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using PTDoc.Application.Observability;
 using PTDoc.AI.Services;
 using PTDoc.Application.AI;
 using System.Net.Http;
@@ -510,7 +511,8 @@ public class AiServiceTests
         var handler = new AzureFailureHttpMessageHandler();
         var logger = new TestLogger<OpenAiService>();
         var configuration = BuildAzureConfiguration();
-        var aiService = CreateAzureBackedService(configuration, handler, logger);
+        var monitor = new Mock<IOperationMonitor>();
+        var aiService = CreateAzureBackedService(configuration, handler, logger, monitor.Object);
 
         var result = await aiService.GenerateAssessmentAsync(new AiAssessmentRequest
         {
@@ -519,6 +521,8 @@ public class AiServiceTests
         });
 
         Assert.False(result.Success);
+        monitor.Verify(m => m.Record(OperationArea.AI, OperationSignal.Throttled, 1), Times.Once);
+        monitor.VerifyNoOtherCalls();
         Assert.Equal("AI generation failed. Please try again or contact support.", result.ErrorMessage);
         Assert.Contains(
             logger.Entries,
@@ -528,7 +532,31 @@ public class AiServiceTests
                 && entry.Message.Contains("rate_limit_exceeded", StringComparison.Ordinal));
         Assert.DoesNotContain(
             logger.Entries,
-            entry => entry.Message.Contains("Return concise, professional draft text only.", StringComparison.Ordinal));
+            entry => entry.Message.Contains("Rate limit exceeded.", StringComparison.Ordinal)
+                || entry.Message.Contains("Return concise, professional draft text only.", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("private-response-body")]
+    [InlineData("[\"private-response-body\"]")]
+    [InlineData("{\"error\":{\"code\":\"private-code\",\"message\":\"private-message\"}}")]
+    public async Task AzureFailures_KeepStatusWithoutProviderTextOrUnknownCodes(string payload)
+    {
+        var logger = new TestLogger<OpenAiService>();
+        var service = CreateAzureBackedService(
+            BuildAzureConfiguration(), new AzureFailureHttpMessageHandler(payload), logger);
+
+        var result = await service.GenerateAssessmentAsync(new AiAssessmentRequest
+        {
+            NoteId = Guid.NewGuid(),
+            ChiefComplaint = "private-input"
+        });
+
+        Assert.False(result.Success);
+        Assert.Contains(logger.Entries, entry => entry.Message.Contains("status 429", StringComparison.Ordinal)
+            && entry.Message.Contains("AzureCode=unknown", StringComparison.Ordinal));
+        Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains("private-", StringComparison.Ordinal));
+        Assert.All(logger.Entries, entry => Assert.Null(entry.Exception));
     }
 
     [Fact]
@@ -582,7 +610,8 @@ public class AiServiceTests
     private static IAiService CreateAzureBackedService(
         IConfiguration configuration,
         HttpMessageHandler handler,
-        ILogger<OpenAiService>? logger = null)
+        ILogger<OpenAiService>? logger = null,
+        IOperationMonitor? monitor = null)
     {
         var client = new HttpClient(handler);
         var httpClientFactory = new Mock<IHttpClientFactory>();
@@ -590,7 +619,7 @@ public class AiServiceTests
             .Setup(factory => factory.CreateClient("AzureOpenAI"))
             .Returns(client);
 
-        return new OpenAiService(configuration, logger ?? NullLogger<OpenAiService>.Instance, httpClientFactory.Object);
+        return new OpenAiService(configuration, logger ?? NullLogger<OpenAiService>.Instance, httpClientFactory.Object, monitor);
     }
 
     private sealed class CapturingHttpMessageHandler : HttpMessageHandler
@@ -622,13 +651,13 @@ public class AiServiceTests
         }
     }
 
-    private sealed class AzureFailureHttpMessageHandler : HttpMessageHandler
+    private sealed class AzureFailureHttpMessageHandler(string? payload = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
             {
-                Content = new StringContent("""
+                Content = new StringContent(payload ?? """
                 {
                   "error": {
                     "code": "rate_limit_exceeded",
@@ -673,10 +702,10 @@ public class AiServiceTests
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            Entries.Add(new LogEntry(logLevel, formatter(state, exception)));
+            Entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
         }
 
-        public sealed record LogEntry(LogLevel LogLevel, string Message);
+        public sealed record LogEntry(LogLevel LogLevel, string Message, Exception? Exception);
 
         private sealed class NullScope : IDisposable
         {

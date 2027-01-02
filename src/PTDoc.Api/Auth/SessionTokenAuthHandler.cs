@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PTDoc.Application.Observability;
 using PTDoc.Application.Identity;
 using PTDoc.Infrastructure.Identity;
 using System.Security.Claims;
@@ -21,15 +22,18 @@ public sealed class SessionTokenAuthHandler : AuthenticationHandler<Authenticati
     public const string SchemeName = "SessionToken";
 
     private readonly IAuthService _authService;
+    private readonly IOperationMonitor? _monitor;
 
     public SessionTokenAuthHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        IAuthService authService)
+        IAuthService authService,
+        IOperationMonitor? monitor = null)
         : base(options, logger, encoder)
     {
         _authService = authService;
+        _monitor = monitor;
     }
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -62,12 +66,17 @@ public sealed class SessionTokenAuthHandler : AuthenticationHandler<Authenticati
         }
         catch (Exception ex)
         {
-            Logger.LogDebug(ex, "Session token validation threw an exception; skipping scheme.");
+            if (!Context.RequestAborted.IsCancellationRequested)
+            {
+                _monitor?.Record(OperationArea.Authentication, OperationSignal.Failed);
+            }
+            Logger.LogDebug("Session token validation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return AuthenticateResult.NoResult();
         }
 
         if (session == null)
         {
+            _monitor?.Record(OperationArea.Authentication, OperationSignal.SessionRejected);
             return AuthenticateResult.Fail("Invalid or expired session token.");
         }
 

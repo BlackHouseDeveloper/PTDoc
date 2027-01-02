@@ -123,7 +123,7 @@ public sealed class WebUserService : IUserService
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Password reset request failed");
+            logger.LogWarning("Password reset request failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return false;
         }
     }
@@ -139,7 +139,7 @@ public sealed class WebUserService : IUserService
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Password reset completion failed");
+            logger.LogWarning("Password reset completion failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new PinResetCompletionResult(
                 PinResetCompletionStatus.InvalidToken,
                 "The reset link is invalid or expired.");
@@ -156,7 +156,7 @@ public sealed class WebUserService : IUserService
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Password reset token validation failed");
+            logger.LogWarning("Password reset token validation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new PinResetTokenValidationResult(false);
         }
     }
@@ -187,7 +187,7 @@ public sealed class WebUserService : IUserService
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Sign up request failed");
+            logger.LogError("Sign up request failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new RegistrationResult(RegistrationStatus.ServerError, null, "Unable to submit registration right now.");
         }
     }
@@ -200,7 +200,7 @@ public sealed class WebUserService : IUserService
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Could not load clinic list for signup");
+            logger.LogWarning("Could not load clinic list for signup. ExceptionType={ExceptionType}", ex.GetType().Name);
             return [];
         }
     }
@@ -213,7 +213,7 @@ public sealed class WebUserService : IUserService
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Could not load role list for signup");
+            logger.LogWarning("Could not load role list for signup. ExceptionType={ExceptionType}", ex.GetType().Name);
             return [];
         }
     }

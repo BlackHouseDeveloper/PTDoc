@@ -310,11 +310,9 @@ public static class DiagnosticsEndpoints
             var fault = faultStore.Arm(request.Mode, request.NoteId, targetUserId, armingUserId.Value);
             loggerFactory.CreateLogger("PTDoc.Api.Diagnostics")
                 .LogInformation(
-                    "Armed AI diagnostics fault {Mode} for note {NoteId} targeting user {TargetUserId} by user {ArmingUserId}",
+                    "Armed AI diagnostics fault {Mode}. CorrelationId={CorrelationId}",
                     fault.Mode,
-                    fault.NoteId,
-                    fault.TargetUserId,
-                    fault.ArmedByUserId);
+                    httpContext.TraceIdentifier);
 
             return Results.Ok(fault);
         })
@@ -357,10 +355,9 @@ public static class DiagnosticsEndpoints
 
             loggerFactory.CreateLogger("PTDoc.Api.Diagnostics")
                 .LogInformation(
-                    "Cleared AI diagnostics fault {Mode} for note {NoteId} targeting user {TargetUserId}",
+                    "Cleared AI diagnostics fault {Mode}. CorrelationId={CorrelationId}",
                     clearedFault!.Mode,
-                    clearedFault.NoteId,
-                    clearedFault.TargetUserId);
+                    httpContext.TraceIdentifier);
 
             return Results.Ok(new
             {

@@ -1,3 +1,4 @@
+using PTDoc.Application.Observability;
 using PTDoc.Application.Auth;
 using PTDoc.Application.Compliance;
 using PTDoc.Application.Identity;
@@ -40,6 +41,12 @@ public static class AuthEndpoints
 
             if (result.Status is AuthStatus.AccountLocked or AuthStatus.PendingApproval)
             {
+                if (result.Status == AuthStatus.AccountLocked)
+                {
+                    httpContext.RequestServices.GetRequiredService<IOperationMonitor>()
+                        .Record(OperationArea.Authentication, OperationSignal.Locked);
+                }
+
                 return Results.Json(
                     new { status = result.Status.ToString() },
                     statusCode: StatusCodes.Status403Forbidden);

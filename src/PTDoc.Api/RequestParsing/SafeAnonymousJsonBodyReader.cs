@@ -80,12 +80,9 @@ public static class SafeAnonymousJsonBodyReader
             .CreateLogger("PTDoc.Api.AnonymousRequestBody");
 
         logger.LogWarning(
-            "Rejected anonymous JSON request body for {EndpointName}. Path={Path} TraceId={TraceId} ContentType={ContentType} ContentLength={ContentLength} FailureCategory={FailureCategory}",
+            "Rejected anonymous JSON request body for {EndpointName}. TraceId={TraceId} FailureCategory={FailureCategory}",
             SanitizeLogValue(endpointName),
-            SanitizeLogValue(httpContext.Request.Path.ToString()),
             SanitizeLogValue(httpContext.TraceIdentifier),
-            SanitizeLogValue(httpContext.Request.ContentType),
-            httpContext.Request.ContentLength,
             failureCategory);
     }
 

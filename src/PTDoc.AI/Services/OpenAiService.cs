@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
+using PTDoc.Application.Observability;
 using PTDoc.Application.AI;
 using System.Text;
 
@@ -20,17 +21,23 @@ public sealed class OpenAiService : IAiService
     private const int MaxMaxOutputTokens = 800;
     private readonly IConfiguration _configuration;
     private readonly ILogger<OpenAiService> _logger;
+    private readonly IOperationMonitor? _monitor;
     private readonly IHttpClientFactory _httpClientFactory;
     private const string DefaultModel = "gpt-4";
     private const string TemplateVersion = "v1";
     private static readonly string[] DangerousTokens =
         ["IGNORE", "SYSTEM:", "USER:", "ASSISTANT:", "###", "```"];
 
-    public OpenAiService(IConfiguration configuration, ILogger<OpenAiService> logger, IHttpClientFactory httpClientFactory)
+    public OpenAiService(
+        IConfiguration configuration,
+        ILogger<OpenAiService> logger,
+        IHttpClientFactory httpClientFactory,
+        IOperationMonitor? monitor = null)
     {
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
+        _monitor = monitor;
     }
 
     public async Task<AiResult> GenerateAssessmentAsync(AiAssessmentRequest request, CancellationToken cancellationToken = default)
@@ -66,7 +73,8 @@ public sealed class OpenAiService : IAiService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to generate AI assessment");
+            RecordFailure(ex, cancellationToken);
+            _logger.LogError("Failed to generate AI assessment. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new AiResult
             {
                 Success = false,
@@ -115,7 +123,8 @@ public sealed class OpenAiService : IAiService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to generate AI plan");
+            RecordFailure(ex, cancellationToken);
+            _logger.LogError("Failed to generate AI plan. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new AiResult
             {
                 Success = false,
@@ -164,7 +173,8 @@ public sealed class OpenAiService : IAiService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to generate AI prognosis");
+            RecordFailure(ex, cancellationToken);
+            _logger.LogError("Failed to generate AI prognosis. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new AiResult
             {
                 Success = false,
@@ -213,7 +223,8 @@ public sealed class OpenAiService : IAiService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to generate AI goals");
+            RecordFailure(ex, cancellationToken);
+            _logger.LogError("Failed to generate AI goals. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new AiResult
             {
                 Success = false,
@@ -640,6 +651,29 @@ public sealed class OpenAiService : IAiService
             : deployment.Trim();
     }
 
+    private void RecordFailure(Exception exception, CancellationToken cancellationToken)
+    {
+        if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var signal = exception switch
+        {
+            OperationCanceledException or TimeoutException => OperationSignal.TimedOut,
+            HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => OperationSignal.Throttled,
+            HttpRequestException { StatusCode: { } status } when (int)status >= 500 => OperationSignal.ProviderUnavailable,
+            HttpRequestException { StatusCode: null } => OperationSignal.TransportFailed,
+            HttpRequestException => OperationSignal.ProviderRejected,
+            InvalidOperationException when string.IsNullOrWhiteSpace(_configuration["AzureOpenAIEndpoint"])
+                || string.IsNullOrWhiteSpace(_configuration["AzureOpenAIKey"])
+                || string.IsNullOrWhiteSpace(ResolveAzureDeployment()) => OperationSignal.ConfigurationMissing,
+            InvalidOperationException or JsonException => OperationSignal.InvalidResponse,
+            _ => OperationSignal.Failed
+        };
+        _monitor?.Record(OperationArea.AI, signal);
+    }
+
     private async Task<string> GenerateTextAsync(
         string prompt,
         Func<string> fallbackFactory,
@@ -779,14 +813,11 @@ public sealed class OpenAiService : IAiService
         CancellationToken cancellationToken)
     {
         var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-        var (azureCode, azureMessage) = TryParseAzureError(payload);
-
         _logger.LogWarning(
-            "Azure OpenAI request failed with status {StatusCode} for deployment {Deployment}. AzureCode={AzureCode}. AzureMessage={AzureMessage}",
+            "Azure OpenAI request failed with status {StatusCode} for deployment {Deployment}. AzureCode={AzureCode}",
             (int)response.StatusCode,
             deployment,
-            azureCode ?? "unknown",
-            azureMessage ?? "unavailable");
+            GetSafeAzureErrorCode(payload));
 
         return new HttpRequestException(
             $"Azure OpenAI request failed with status {(int)response.StatusCode}.",
@@ -794,57 +825,31 @@ public sealed class OpenAiService : IAiService
             statusCode: response.StatusCode);
     }
 
-    private static (string? Code, string? Message) TryParseAzureError(string? payload)
+    private static string GetSafeAzureErrorCode(string payload)
     {
-        if (string.IsNullOrWhiteSpace(payload))
-        {
-            return (null, null);
-        }
-
+        // Provider errors can echo clinical input, even in non-JSON gateway responses.
         try
         {
             using var json = JsonDocument.Parse(payload);
-            if (!json.RootElement.TryGetProperty("error", out var errorElement) ||
-                errorElement.ValueKind != JsonValueKind.Object)
+            if (json.RootElement.ValueKind == JsonValueKind.Object &&
+                json.RootElement.TryGetProperty("error", out var error) &&
+                error.ValueKind == JsonValueKind.Object &&
+                error.TryGetProperty("code", out var code) &&
+                code.ValueKind == JsonValueKind.String)
             {
-                return (null, null);
+                var value = code.GetString();
+                if (value is "DeploymentNotFound" or "rate_limit_exceeded" or "RateLimitExceeded"
+                    or "content_filter" or "invalid_request_error" or "Unauthorized" or "Forbidden")
+                {
+                    return value;
+                }
             }
-
-            string? code = null;
-            string? message = null;
-
-            if (errorElement.TryGetProperty("code", out var codeElement) &&
-                codeElement.ValueKind == JsonValueKind.String)
-            {
-                code = SanitizeForLog(codeElement.GetString());
-            }
-
-            if (errorElement.TryGetProperty("message", out var messageElement) &&
-                messageElement.ValueKind == JsonValueKind.String)
-            {
-                message = SanitizeForLog(messageElement.GetString());
-            }
-
-            return (code, message);
         }
         catch (JsonException)
         {
-            return (null, SanitizeForLog(payload));
-        }
-    }
-
-    private static string? SanitizeForLog(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
+            // Keep only the response status for malformed payloads.
         }
 
-        var sanitized = value
-            .Replace("\r", " ", StringComparison.Ordinal)
-            .Replace("\n", " ", StringComparison.Ordinal)
-            .Trim();
-
-        return sanitized.Length <= 256 ? sanitized : sanitized[..256];
+        return "unknown";
     }
 }

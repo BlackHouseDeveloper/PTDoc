@@ -44,6 +44,7 @@ public class SyncEngine : ISyncEngine
     private readonly IClinicalVisitOrdinalAllocator? _visitOrdinalAllocator;
     private readonly ISyncRuntimeStateStore _runtimeStateStore;
     private readonly ITelemetrySink? _telemetrySink;
+    private readonly IOperationMonitor? _monitor;
     private readonly TimeSpan _retryDelay;
     private static readonly JsonSerializerOptions ConflictJsonOptions = new()
     {
@@ -63,7 +64,8 @@ public class SyncEngine : ISyncEngine
         IOptions<SyncRetryOptions>? retryOptions = null,
         INoteTemplateAdministrationService? noteTemplates = null,
         IClinicalVisitOrdinalAllocator? visitOrdinalAllocator = null,
-        ITenantContextAccessor? tenantContext = null)
+        ITenantContextAccessor? tenantContext = null,
+        IOperationMonitor? monitor = null)
     {
         _context = context;
         _logger = logger;
@@ -73,6 +75,7 @@ public class SyncEngine : ISyncEngine
         _auditService = auditService;
         _signatureService = signatureService;
         _telemetrySink = telemetrySink;
+        _monitor = monitor;
         _noteTemplates = noteTemplates;
         _visitOrdinalAllocator = visitOrdinalAllocator;
         _retryDelay = retryOptions?.Value.MinRetryDelay ?? DefaultRetryDelay;
@@ -128,15 +131,10 @@ public class SyncEngine : ISyncEngine
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Sync cycle failed");
             _runtimeStateStore.CompleteRun(DateTime.UtcNow, success: false, lastError: SanitizeError(ex.Message));
-            if (_telemetrySink is not null)
+            if (!cancellationToken.IsCancellationRequested)
             {
-                await _telemetrySink.LogExceptionAsync(ex, Guid.NewGuid().ToString(), new Dictionary<string, object>
-                {
-                    ["Component"] = "SyncEngine",
-                    ["Operation"] = "SyncNow"
-                });
+                _monitor?.Record(OperationArea.Sync, OperationSignal.Failed);
             }
             throw;
         }
@@ -164,6 +162,10 @@ public class SyncEngine : ISyncEngine
         catch (Exception ex)
         {
             _runtimeStateStore.CompleteRun(DateTime.UtcNow, success: false, lastError: SanitizeError(ex.Message));
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                _monitor?.Record(OperationArea.Sync, OperationSignal.Failed);
+            }
             throw;
         }
     }
@@ -204,7 +206,7 @@ public class SyncEngine : ISyncEngine
             // Update existing queue item
             existing.Operation = operation;
             existing.EnqueuedAt = DateTime.UtcNow;
-            _logger.LogDebug("Updated existing queue item for {EntityType}:{EntityId}", entityType, entityId);
+            _logger.LogDebug("Updated existing sync queue item.");
         }
         else
         {
@@ -220,7 +222,7 @@ public class SyncEngine : ISyncEngine
             };
 
             _context.SyncQueueItems.Add(queueItem);
-            _logger.LogDebug("Enqueued {EntityType}:{EntityId} for sync", entityType, entityId);
+            _logger.LogDebug("Enqueued item for sync.");
         }
 
         await _context.SaveChangesAsync(cancellationToken);
@@ -533,7 +535,7 @@ public class SyncEngine : ISyncEngine
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to process queued sync item {ItemId}", item.Id);
+            _logger.LogError("Failed to process queued sync item. ExceptionType={ExceptionType}", ex.GetType().Name);
             return await ApplyQueueFailureAsync(
                 item,
                 QueueItemProcessingResult.ServerFailure("Unhandled server error processing sync item.", ex),
@@ -579,20 +581,7 @@ public class SyncEngine : ISyncEngine
             failureType: item.FailureType,
             cancellationToken);
 
-        if (_telemetrySink is not null)
-        {
-            await _telemetrySink.LogEventAsync(
-                shouldDeadLetter ? "DeadLetterCreated" : "SyncItemFailed",
-                item.Id.ToString(),
-                new Dictionary<string, object>
-                {
-                    ["EntityType"] = item.EntityType,
-                    ["EntityId"] = item.EntityId,
-                    ["FailureType"] = item.FailureType?.ToString() ?? "Unknown",
-                    ["RetryCount"] = item.RetryCount,
-                    ["Status"] = item.Status.ToString()
-                });
-        }
+        _monitor?.Record(OperationArea.Sync, shouldDeadLetter ? OperationSignal.DeadLetter : OperationSignal.Retry);
 
         return new QueueProcessingOutcome
         {
@@ -719,9 +708,6 @@ public class SyncEngine : ISyncEngine
                     .FirstOrDefaultAsync(p => p.Id == item.EntityId, cancellationToken);
                 if (patient == null)
                 {
-                    _logger.LogWarning(
-                        "Sync queue: {EntityType} entity {EntityId} not found while processing.",
-                        item.EntityType, item.EntityId);
                     return QueueItemProcessingResult.ValidationFailure("Entity not found while processing sync item.");
                 }
                 patient.SyncState = SyncState.Synced;
@@ -732,9 +718,6 @@ public class SyncEngine : ISyncEngine
                     .FirstOrDefaultAsync(a => a.Id == item.EntityId, cancellationToken);
                 if (appointment == null)
                 {
-                    _logger.LogWarning(
-                        "Sync queue: {EntityType} entity {EntityId} not found while processing.",
-                        item.EntityType, item.EntityId);
                     return QueueItemProcessingResult.ValidationFailure("Entity not found while processing sync item.");
                 }
                 appointment.SyncState = SyncState.Synced;
@@ -745,9 +728,6 @@ public class SyncEngine : ISyncEngine
                     .FirstOrDefaultAsync(i => i.Id == item.EntityId, cancellationToken);
                 if (intakeForm == null)
                 {
-                    _logger.LogWarning(
-                        "Sync queue: {EntityType} entity {EntityId} not found while processing.",
-                        item.EntityType, item.EntityId);
                     return QueueItemProcessingResult.ValidationFailure("Entity not found while processing sync item.");
                 }
                 intakeForm.SyncState = SyncState.Synced;
@@ -758,9 +738,6 @@ public class SyncEngine : ISyncEngine
                     .FirstOrDefaultAsync(n => n.Id == item.EntityId, cancellationToken);
                 if (clinicalNote == null)
                 {
-                    _logger.LogWarning(
-                        "Sync queue: {EntityType} entity {EntityId} not found while processing.",
-                        item.EntityType, item.EntityId);
                     return QueueItemProcessingResult.ValidationFailure("Entity not found while processing sync item.");
                 }
                 clinicalNote.SyncState = SyncState.Synced;
@@ -807,8 +784,6 @@ public class SyncEngine : ISyncEngine
                 break;
 
             default:
-                _logger.LogWarning("Unknown entity type in sync queue: {EntityType}:{EntityId}",
-                    item.EntityType, item.EntityId);
                 return QueueItemProcessingResult.ValidationFailure("Unknown entity type in sync queue.");
         }
 
@@ -1041,8 +1016,7 @@ public class SyncEngine : ISyncEngine
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error processing client push item {EntityType}:{ServerId}",
-                    entityType, item.ServerId);
+                _logger.LogError("Client push item failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
                 // Update the Processing placeholder to Failed so the next receipt lookup
                 // returns a deterministic replay rather than leaving a stale Processing row.
@@ -1084,6 +1058,10 @@ public class SyncEngine : ISyncEngine
                 });
             }
         }
+
+        // A successful HTTP response can contain per-item failures and conflicts.
+        if (errorCount > 0) _monitor?.Record(OperationArea.Sync, OperationSignal.ClientError, errorCount);
+        if (conflictCount > 0) _monitor?.Record(OperationArea.Sync, OperationSignal.Conflict, conflictCount);
 
         return new ClientSyncPushResponse
         {
@@ -2312,9 +2290,6 @@ public class SyncEngine : ISyncEngine
         if (string.IsNullOrWhiteSpace(item.DataJson) ||
             (item.DataJson == "{}" && !item.Operation.Equals("Delete", StringComparison.OrdinalIgnoreCase)))
         {
-            _logger.LogWarning(
-                "Client push rejected: empty or blank DataJson payload for {EntityType} with ServerId {ServerId}",
-                entityType, serverId);
             throw new InvalidOperationException("Client sync item has an empty DataJson payload.");
         }
 
@@ -3030,7 +3005,7 @@ public class SyncEngine : ISyncEngine
         _context.Add(archive);
         await _context.SaveChangesAsync(cancellationToken);
 
-        _logger.LogInformation("Archived conflict version for {Type}:{Id}", entityType, entityId);
+        _logger.LogInformation("Archived sync conflict version.");
     }
 
     private async Task<Guid?> ResolvePatientClinicIdAsync(Guid patientId, CancellationToken cancellationToken)

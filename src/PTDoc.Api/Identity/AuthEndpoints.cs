@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using PTDoc.Application.Observability;
 using PTDoc.Application.Identity;
 using PTDoc.Core.Models;
 
@@ -74,6 +75,8 @@ public static class PinAuthEndpoints
 
         if (result.Status == AuthStatus.AccountLocked)
         {
+            httpContext.RequestServices.GetRequiredService<IOperationMonitor>()
+                .Record(OperationArea.Authentication, OperationSignal.Locked);
             var problemDetails = new ProblemDetails
             {
                 Status = StatusCodes.Status403Forbidden,

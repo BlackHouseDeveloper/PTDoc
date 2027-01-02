@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PTDoc.Application.Observability;
 using PTDoc.Application.Integrations;
 
 namespace PTDoc.Infrastructure.Integrations;
@@ -15,21 +16,25 @@ public sealed class IntegrationOutboxHostedService : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IntegrationWorkerOptions _options;
     private readonly ILogger<IntegrationOutboxHostedService> _logger;
+    private readonly IOperationMonitor? _monitor;
 
     public IntegrationOutboxHostedService(
         IServiceScopeFactory scopeFactory,
         IOptions<IntegrationWorkerOptions> options,
-        ILogger<IntegrationOutboxHostedService> logger)
+        ILogger<IntegrationOutboxHostedService> logger,
+        IOperationMonitor? monitor = null)
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
         _logger = logger;
+        _monitor = monitor;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!_options.Enabled)
         {
+            _monitor?.Record(OperationArea.IntegrationOutbox, OperationSignal.Disabled);
             _logger.LogInformation("Integration outbox worker is disabled.");
             return;
         }
@@ -48,6 +53,7 @@ public sealed class IntegrationOutboxHostedService : BackgroundService
                     recurringDueAt = DateTime.UtcNow.AddMinutes(1);
                 }
                 await processor.ProcessAvailableAsync(Math.Clamp(_options.BatchSize, 1, 50), stoppingToken);
+                _monitor?.Record(OperationArea.IntegrationOutbox, OperationSignal.Heartbeat);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -55,7 +61,8 @@ public sealed class IntegrationOutboxHostedService : BackgroundService
             }
             catch (Exception exception)
             {
-                _logger.LogError(exception, "Integration outbox worker pass failed.");
+                _monitor?.Record(OperationArea.IntegrationOutbox, OperationSignal.Failed);
+                _logger.LogError("Integration outbox worker pass failed. ExceptionType={ExceptionType}", exception.GetType().Name);
             }
 
             try
