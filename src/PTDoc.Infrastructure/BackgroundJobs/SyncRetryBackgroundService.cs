@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PTDoc.Application.Observability;
 using PTDoc.Application.BackgroundJobs;
 using PTDoc.Application.Sync;
 using PTDoc.Core.Models;
@@ -20,6 +21,7 @@ public sealed class SyncRetryBackgroundService : BackgroundService, IBackgroundJ
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SyncRetryBackgroundService> _logger;
+    private readonly IOperationMonitor? _monitor;
     private readonly SyncRetryOptions _options;
     private readonly ISyncRuntimeStateStore _runtimeStateStore;
     private bool _schemaNotReadyLogged;
@@ -28,10 +30,12 @@ public sealed class SyncRetryBackgroundService : BackgroundService, IBackgroundJ
         IServiceScopeFactory scopeFactory,
         ILogger<SyncRetryBackgroundService> logger,
         IOptions<SyncRetryOptions> options,
-        ISyncRuntimeStateStore runtimeStateStore)
+        ISyncRuntimeStateStore runtimeStateStore,
+        IOperationMonitor? monitor = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _monitor = monitor;
         _options = options.Value;
         _runtimeStateStore = runtimeStateStore;
     }
@@ -49,7 +53,7 @@ public sealed class SyncRetryBackgroundService : BackgroundService, IBackgroundJ
             {
                 await ExecuteJobAsync(stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 // Normal shutdown — do not log as error
                 break;
@@ -57,7 +61,8 @@ public sealed class SyncRetryBackgroundService : BackgroundService, IBackgroundJ
             catch (Exception ex)
             {
                 // Log and continue — a single cycle failure must not kill the service
-                _logger.LogError(ex, "SyncRetryBackgroundService encountered an unhandled error during execution");
+                _monitor?.Record(OperationArea.SyncRetry, OperationSignal.Failed);
+                _logger.LogError("SyncRetryBackgroundService cycle failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             }
 
             try
@@ -86,6 +91,7 @@ public sealed class SyncRetryBackgroundService : BackgroundService, IBackgroundJ
         var schemaStatus = await BackgroundJobDatabaseGuard.GetSchemaStatusAsync(context, cancellationToken);
         if (!schemaStatus.IsReady)
         {
+            _monitor?.Record(OperationArea.SyncRetry, OperationSignal.Blocked);
             LogSchemaNotReady(schemaStatus);
             return;
         }
@@ -112,6 +118,7 @@ public sealed class SyncRetryBackgroundService : BackgroundService, IBackgroundJ
             var recoveredCount = await syncEngine.RecoverInterruptedQueueItemsAsync(cancellationToken);
             if (recoveredCount > 0)
             {
+                _monitor?.Record(OperationArea.Sync, OperationSignal.Recovered, recoveredCount);
                 _logger.LogWarning(
                     "SyncRetryBackgroundService: recovered {Count} interrupted sync item(s) before processing",
                     recoveredCount);
@@ -125,6 +132,7 @@ public sealed class SyncRetryBackgroundService : BackgroundService, IBackgroundJ
             return;
         }
 
+        _monitor?.Record(OperationArea.SyncRetry, OperationSignal.Heartbeat);
         _logger.LogInformation(
             "SyncRetryBackgroundService: push cycle complete. Success={Success}, Failures={Failures}, Conflicts={Conflicts}, DeadLetters={DeadLetters}, Batches={Batches}",
             result.SuccessCount,

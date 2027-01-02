@@ -60,7 +60,7 @@ public static class AiEndpoints
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        using var _ = BeginAiScope(httpContext, "Assessment", request.NoteId);
+        using var _ = BeginAiScope(httpContext, "Assessment");
 
         // Feature flag check
         var enableAi = configuration.GetValue<bool>("FeatureFlags:EnableAiGeneration", false);
@@ -148,7 +148,7 @@ public static class AiEndpoints
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        using var _ = BeginAiScope(httpContext, "Plan", request.NoteId);
+        using var _ = BeginAiScope(httpContext, "Plan");
 
         // Feature flag check
         var enableAi = configuration.GetValue<bool>("FeatureFlags:EnableAiGeneration", false);
@@ -197,10 +197,8 @@ public static class AiEndpoints
             httpContext.RequestServices.GetRequiredService<ILoggerFactory>()
                 .CreateLogger("PTDoc.Api.Diagnostics")
                 .LogWarning(
-                    "Consumed AI diagnostics fault {Mode} for note {NoteId} targeting user {TargetUserId}. CorrelationId {CorrelationId}",
+                    "Consumed AI diagnostics fault {Mode}. CorrelationId={CorrelationId}",
                     consumedFault!.Mode,
-                    consumedFault.NoteId,
-                    consumedFault.TargetUserId,
                     httpContext.TraceIdentifier);
 
             return EndpointError(
@@ -258,7 +256,7 @@ public static class AiEndpoints
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        using var _ = BeginAiScope(httpContext, "Prognosis", request.NoteId);
+        using var _ = BeginAiScope(httpContext, "Prognosis");
 
         var enableAi = configuration.GetValue<bool>("FeatureFlags:EnableAiGeneration", false);
         if (!enableAi)
@@ -341,7 +339,7 @@ public static class AiEndpoints
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        using var _ = BeginAiScope(httpContext, "Goals", request.NoteId);
+        using var _ = BeginAiScope(httpContext, "Goals");
 
         // Feature flag check
         var enableAi = configuration.GetValue<bool>("FeatureFlags:EnableAiGeneration", false);
@@ -477,7 +475,7 @@ public static class AiEndpoints
         }, statusCode: statusCode);
     }
 
-    private static IDisposable? BeginAiScope(HttpContext httpContext, string generationType, Guid noteId)
+    private static IDisposable? BeginAiScope(HttpContext httpContext, string generationType)
     {
         var loggerFactory = httpContext.RequestServices.GetRequiredService<ILoggerFactory>();
         var logger = loggerFactory.CreateLogger("PTDoc.Api.AI");
@@ -485,8 +483,7 @@ public static class AiEndpoints
         return logger.BeginScope(new Dictionary<string, object?>
         {
             ["CorrelationId"] = httpContext.TraceIdentifier,
-            ["GenerationType"] = generationType,
-            ["NoteId"] = noteId
+            ["GenerationType"] = generationType
         });
     }
 

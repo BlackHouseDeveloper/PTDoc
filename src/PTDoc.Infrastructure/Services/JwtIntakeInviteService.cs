@@ -244,7 +244,7 @@ public sealed class JwtIntakeInviteService : IIntakeInviteService
         }
         catch (Exception ex) when (IsExpectedTokenException(ex))
         {
-            _logger.LogWarning(ex, "Intake invite token validation failed safe.");
+            _logger.LogWarning("Intake invite token validation failed safe. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new IntakeInviteValidationResponse(false, null, "Invite link is invalid or has expired.");
         }
     }
@@ -365,7 +365,7 @@ public sealed class JwtIntakeInviteService : IIntakeInviteService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "OTP delivery failed before provider acceptance.");
+            _logger.LogWarning("OTP delivery failed before provider acceptance. ExceptionType={ExceptionType}", ex.GetType().Name);
             delivery = new DeliveryResult
             {
                 Succeeded = false,
@@ -500,7 +500,7 @@ public sealed class JwtIntakeInviteService : IIntakeInviteService
         }
         catch (Exception ex) when (IsExpectedTokenException(ex))
         {
-            _logger.LogWarning(ex, "Intake access token validation failed safe.");
+            _logger.LogWarning("Intake access token validation failed safe. ExceptionType={ExceptionType}", ex.GetType().Name);
             return Task.FromResult(false);
         }
     }
@@ -527,7 +527,7 @@ public sealed class JwtIntakeInviteService : IIntakeInviteService
         }
         catch (Exception ex) when (IsExpectedTokenException(ex))
         {
-            _logger.LogWarning(ex, "Intake access token revocation ignored an invalid token.");
+            _logger.LogWarning("Intake access token revocation ignored an invalid token. ExceptionType={ExceptionType}", ex.GetType().Name);
         }
 
         return Task.CompletedTask;
@@ -796,7 +796,7 @@ public sealed class JwtIntakeInviteService : IIntakeInviteService
         }
         catch (Exception ex) when (IsExpectedTokenException(ex))
         {
-            _logger.LogWarning(ex, "Intake OTP invite context validation failed safe.");
+            _logger.LogWarning("Intake OTP invite context validation failed safe. ExceptionType={ExceptionType}", ex.GetType().Name);
             return OtpContextValidation.Fail(IntakeOtpSendOutcome.InviteInvalid, "Invite link is invalid or has expired.");
         }
     }

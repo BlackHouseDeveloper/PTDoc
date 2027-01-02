@@ -112,7 +112,8 @@ public static class PdfEndpoints
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "PDF export failed for note {NoteId}", noteId);
+            logger.LogError("PDF export failed. ExceptionType={ExceptionType} CorrelationId={CorrelationId}",
+                ex.GetType().Name, httpContext.TraceIdentifier);
 
             return Results.Problem(
                 title: "PDF Export Failed",

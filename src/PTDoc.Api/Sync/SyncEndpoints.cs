@@ -93,7 +93,7 @@ public static class SyncEndpoints
         catch (Exception ex)
         {
             // Log error server-side (NO PHI in logs)
-            logger.LogError(ex, "Sync operation failed");
+            logger.LogError("Sync operation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return Results.Problem(
                 detail: "An error occurred during synchronization. Please try again.",
@@ -126,7 +126,7 @@ public static class SyncEndpoints
         catch (Exception ex)
         {
             // Log error server-side (NO PHI in logs)
-            logger.LogError(ex, "Push operation failed");
+            logger.LogError("Push operation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return Results.Problem(
                 detail: "An error occurred while pushing changes. Please try again.",
@@ -157,7 +157,7 @@ public static class SyncEndpoints
         catch (Exception ex)
         {
             // Log error server-side (NO PHI in logs)
-            logger.LogError(ex, "Pull operation failed");
+            logger.LogError("Pull operation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return Results.Problem(
                 detail: "An error occurred while pulling changes. Please try again.",
@@ -189,7 +189,7 @@ public static class SyncEndpoints
         catch (Exception ex)
         {
             // Log error server-side (NO PHI in logs)
-            logger.LogError(ex, "Failed to retrieve sync status");
+            logger.LogError("Failed to retrieve sync status. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return Results.Problem(
                 detail: "An error occurred while retrieving sync status. Please try again.",
@@ -249,7 +249,7 @@ public static class SyncEndpoints
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Client push failed");
+            logger.LogError("Client push failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return Results.Problem(
                 detail: "An error occurred while receiving client changes. Please try again.",
                 statusCode: 500,
@@ -302,7 +302,7 @@ public static class SyncEndpoints
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Client pull failed");
+            logger.LogError("Client pull failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return Results.Problem(
                 detail: "An error occurred while serving client pull. Please try again.",
                 statusCode: 500,
@@ -336,7 +336,7 @@ public static class SyncEndpoints
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to retrieve sync queue");
+            logger.LogError("Failed to retrieve sync queue. ExceptionType={ExceptionType}", ex.GetType().Name);
             return Results.Problem(
                 detail: "An error occurred while retrieving the sync queue. Please try again.",
                 statusCode: 500,
@@ -370,7 +370,7 @@ public static class SyncEndpoints
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to retrieve dead-letter sync items");
+            logger.LogError("Failed to retrieve dead-letter sync items. ExceptionType={ExceptionType}", ex.GetType().Name);
             return Results.Problem(
                 detail: "An error occurred while retrieving dead-letter sync items. Please try again.",
                 statusCode: 500,
@@ -395,7 +395,7 @@ public static class SyncEndpoints
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to retrieve sync health");
+            logger.LogError("Failed to retrieve sync health. ExceptionType={ExceptionType}", ex.GetType().Name);
             return Results.Problem(
                 detail: "An error occurred while retrieving sync health. Please try again.",
                 statusCode: 500,

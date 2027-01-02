@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Application monitoring
+
+- Assigned the application monitoring tests to the Core CI job so each test file has one CI owner.
+- Extended the [Beta dashboard and mobile alerts](deployment/BETA_DEPLOYMENT.md#application-monitoring) to cover background workers, synchronization, Blazor connections, authentication and AI failures. The API and Web changes add worker heartbeats, retries, dead letters, circuit transitions and controlled failure codes. These application events require deployment. Existing request and dependency signals remain available.
+
+### Added - Beta monitoring and alerts
+
+- Published the [PTDoc Beta troubleshooting dashboard](deployment/BETA_DEPLOYMENT.md#beta-alerts-and-troubleshooting-dashboard) in Azure. Nine rules send mobile alerts for Web and API server errors, slow API responses, SQL failures, degraded app health, service stops and Resource Health events. Availability monitoring uses the existing App Service checks.
+
+### Fixed - Beta Web request tracing
+
+- Restored server-side Application Insights on the Beta Web App Service with browser tracking disabled. Verified that readiness and clinic-list requests link through the API to Azure SQL. Added a [repeatable trace check](deployment/BETA_DEPLOYMENT.md#verify-web-to-sql-tracing) to the deployment runbook.
+
+### Security - Beta diagnostic privacy
+
+- API failures log route templates, status, exception type and a support ID. Authentication, intake, AI, PDF and communication failure logs omit raw exceptions and sensitive request or provider details. Clinical audit records are unchanged.
+- Disabled Snapshot Debugger and raw App Service logs in hosted Beta. The PTDoc Azure Monitor rule removes SQL text and sensitive URL and exception details from new records while retaining timings and operation IDs.
+- Documented the confirmed Beta database target and [telemetry verification steps](deployment/BETA_DEPLOYMENT.md#diagnostic-privacy). No database switch or migration was made.
+
 ### Changed - Beta 35 remediation
 
 - Intake applies rapid questionnaire edits by instrument version and item, keeps newer answers across saves and identifies selected body areas. Progress imports preserve the recorded baseline, same-visit additions and clinician setback details. Incompatible history stops the copy.

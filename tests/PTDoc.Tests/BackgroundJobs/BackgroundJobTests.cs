@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using PTDoc.Application.Observability;
 using PTDoc.Application.BackgroundJobs;
 using PTDoc.Application.Identity;
 using PTDoc.Application.Sync;
@@ -219,13 +220,18 @@ public class BackgroundJobTests
         Assert.NotEmpty(await context.Database.GetPendingMigrationsAsync());
 
         var scopeFactory = BuildScopeFactory(context);
+        var monitor = new Mock<IOperationMonitor>();
         var job = new SyncRetryBackgroundService(
             scopeFactory,
             NullLogger<SyncRetryBackgroundService>.Instance,
             Options.Create(new SyncRetryOptions { MinRetryDelay = TimeSpan.Zero }),
-            new SyncRuntimeStateStore());
+            new SyncRuntimeStateStore(),
+            monitor.Object);
 
         await job.ExecuteJobAsync(CancellationToken.None);
+
+        monitor.Verify(m => m.Record(OperationArea.SyncRetry, OperationSignal.Blocked, 1), Times.Once);
+        monitor.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -285,16 +291,19 @@ public class BackgroundJobTests
 
         var syncEngine = new SyncEngine(context, NullLogger<SyncEngine>.Instance, runtimeStateStore);
         var scopeFactory = BuildScopeFactory(context, syncEngine);
+        var monitor = new Mock<IOperationMonitor>();
         var svc = new SyncRetryBackgroundService(
             scopeFactory,
             NullLogger<SyncRetryBackgroundService>.Instance,
             Options.Create(new SyncRetryOptions()),
-            runtimeStateStore);
+            runtimeStateStore,
+            monitor.Object);
 
         await svc.ExecuteJobAsync(CancellationToken.None);
 
         var item = await context.SyncQueueItems.SingleAsync();
         Assert.Equal(SyncQueueStatus.Pending, item.Status);
+        monitor.VerifyNoOtherCalls();
 
         runtimeStateStore.CompleteRun(DateTime.UtcNow, success: true, lastError: null);
     }

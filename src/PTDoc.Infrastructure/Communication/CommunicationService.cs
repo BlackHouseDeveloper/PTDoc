@@ -182,7 +182,7 @@ public sealed class CommunicationService : ICommunicationService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Password reset delivery failed before provider acceptance.");
+            _logger.LogWarning("Password reset delivery failed before provider acceptance. ExceptionType={ExceptionType}", ex.GetType().Name);
             result = new DeliveryResult
             {
                 Succeeded = false,

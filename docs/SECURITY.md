@@ -161,7 +161,7 @@ The Web application also applies a subset of these headers (excluding CSP to pre
 
 `PTDoc.Api` now includes a global exception handler (`app.UseExceptionHandler`) that:
 - Returns a generic `500` JSON response (no stack traces, no internal details)
-- Logs the exception internally using structured logging (method + path, no PHI)
+- Logs the method, original route template, HTTP status, exception type and support correlation ID. If routing failed, the log uses `unmatched`. Never substitute the raw request path, query, headers or exception message.
 - Includes a `correlationId` (ASP.NET Core `TraceIdentifier`) in the response for support tracing
 
 ```json
@@ -285,7 +285,8 @@ The following rules apply across all logging and telemetry:
 1. **No PHI in application logs** — Patient names, DOB, clinical note content, or contact info must not appear in `ILogger<T>` output.
 2. **Audit metadata is ID-only** — Audit records use entity IDs and event type codes, never PHI field values.
 3. **Auth events use reason codes** — Failure reasons are terse codes (e.g., `InvalidCredentials`, `UserNotFound`) not raw user input.
-4. **Exception messages are suppressed** — The global exception handler returns a generic message to clients; full exception details go to the logger only.
+4. **Keep error details out of telemetry** — Use exception types and controlled status or reason codes. The API suppresses the framework's duplicate exception-handler log and EF command logs. Keep raw provider responses, token values and SQL statements out of all diagnostic sinks.
+5. **Check every collection path** — App Service HTTP logs, failed-request traces, debugger snapshots and Application Insights automatic collection operate independently of application logging. Check the [Beta diagnostic settings](deployment/BETA_DEPLOYMENT.md#diagnostic-privacy) before enabling any of them.
 
 ---
 

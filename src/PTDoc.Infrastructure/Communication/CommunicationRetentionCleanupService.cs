@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PTDoc.Application.Observability;
 using PTDoc.Application.Communication;
 using PTDoc.Core.Models;
 using PTDoc.Infrastructure.BackgroundJobs;
@@ -18,15 +19,18 @@ public sealed class CommunicationRetentionCleanupService : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly CommunicationOptions _options;
     private readonly ILogger<CommunicationRetentionCleanupService> _logger;
+    private readonly IOperationMonitor? _monitor;
 
     public CommunicationRetentionCleanupService(
         IServiceScopeFactory scopeFactory,
         IOptions<CommunicationOptions> options,
-        ILogger<CommunicationRetentionCleanupService> logger)
+        ILogger<CommunicationRetentionCleanupService> logger,
+        IOperationMonitor? monitor = null)
     {
         _scopeFactory = scopeFactory;
         _options = options.Value;
         _logger = logger;
+        _monitor = monitor;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -42,7 +46,8 @@ public sealed class CommunicationRetentionCleanupService : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Communication retention cleanup failed.");
+                _monitor?.Record(OperationArea.CommunicationRetention, OperationSignal.Failed);
+                _logger.LogWarning("Communication retention cleanup failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             }
 
             await Task.Delay(Interval, stoppingToken);
@@ -56,6 +61,7 @@ public sealed class CommunicationRetentionCleanupService : BackgroundService
         var schemaStatus = await BackgroundJobDatabaseGuard.GetSchemaStatusAsync(db, cancellationToken);
         if (!schemaStatus.IsReady)
         {
+            _monitor?.Record(OperationArea.CommunicationRetention, OperationSignal.Blocked);
             _logger.LogWarning(
                 "Communication retention cleanup skipped because {Count} database migration(s) are pending: {Migrations}",
                 schemaStatus.PendingMigrations.Count,
@@ -122,7 +128,8 @@ public sealed class CommunicationRetentionCleanupService : BackgroundService
         catch (SqliteException ex) when (ex.SqliteErrorCode == 1 &&
                                          ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogWarning(ex, "Communication retention cleanup skipped because a required table is not available yet.");
+            _monitor?.Record(OperationArea.CommunicationRetention, OperationSignal.Blocked);
+            _logger.LogWarning("Communication retention cleanup skipped because a required table is not available yet.");
         }
     }
 
@@ -184,6 +191,7 @@ public sealed class CommunicationRetentionCleanupService : BackgroundService
 
     private void LogCleanupCounts(int tokenCount, int logCount, int challengeCount)
     {
+        _monitor?.Record(OperationArea.CommunicationRetention, OperationSignal.Heartbeat);
         if (tokenCount == 0 && logCount == 0 && challengeCount == 0)
         {
             _logger.LogDebug("Communication retention cleanup completed with no expired records.");

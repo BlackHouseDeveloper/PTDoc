@@ -677,6 +677,7 @@ builder.Services.AddAuthentication(options =>
     SessionTokenAuthHandler.SchemeName, _ => { });
 
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
+builder.Services.AddSingleton<IOperationMonitor, OperationMonitor>();
 builder.Services.AddSingleton(TimeProvider.System);
 // Replaced InMemoryRefreshTokenStore with database-backed store for production durability.
 // JwtTokenIssuer is Scoped (not Singleton) because it depends on the Scoped IRefreshTokenStore.
@@ -712,7 +713,8 @@ app.UseExceptionHandler(errorApp =>
             context.Response.Headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
         }
 
-        var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+        var failure = context.Features.Get<IExceptionHandlerFeature>();
+        var exception = failure?.Error;
         if (exception is DbUpdateConcurrencyException conflict
             && conflict.Entries.Any(entry => entry.Entity is PTDoc.Core.Models.Patient))
         {
@@ -733,66 +735,9 @@ app.UseExceptionHandler(errorApp =>
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json";
 
-        if (exception != null)
+        if (failure is not null)
         {
-            var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
-            var sanitizedMethod = context.Request.Method.Replace("\r", string.Empty).Replace("\n", string.Empty);
-            var sanitizedPath = context.Request.Path.ToString().Replace("\r", string.Empty).Replace("\n", string.Empty);
-
-            switch (exception)
-            {
-                case BadHttpRequestException:
-                    logger.LogWarning(
-                        exception,
-                        "Bad request on {Method} {Path}",
-                        sanitizedMethod,
-                        sanitizedPath);
-                    break;
-                case ProvisioningException provisioningException:
-                    logger.LogWarning(
-                        exception,
-                        "Provisioning failure on {Method} {Path}. Provider={Provider} PrincipalType={PrincipalType} FailureCode={FailureCode} SubjectHash={SubjectHash}",
-                        sanitizedMethod,
-                        sanitizedPath,
-                        provisioningException.Provider,
-                        provisioningException.PrincipalType,
-                        provisioningException.FailureCode,
-                        provisioningException.ExternalSubjectHash);
-                    break;
-                case WibbiAuthenticationException wibbiAuthenticationException:
-                    logger.LogWarning(
-                        exception,
-                        "Wibbi upstream failure on {Method} {Path}. Operation={Operation} StatusCode={StatusCode}",
-                        sanitizedMethod,
-                        sanitizedPath,
-                        wibbiAuthenticationException.Operation,
-                        wibbiAuthenticationException.UpstreamStatusCode);
-                    break;
-                case WibbiUnsafeLaunchUrlException wibbiUnsafeLaunchUrlException:
-                    logger.LogWarning(
-                        exception,
-                        "Rejected unsafe Wibbi launch response on {Method} {Path}. Operation={Operation} BlockedParameters={BlockedParameters}",
-                        sanitizedMethod,
-                        sanitizedPath,
-                        wibbiUnsafeLaunchUrlException.Operation,
-                        string.Join(", ", wibbiUnsafeLaunchUrlException.BlockedParameters));
-                    break;
-                case WibbiConfigurationException wibbiConfigurationException:
-                    logger.LogError(
-                        exception,
-                        "Wibbi configuration failure on {Method} {Path}. Operation={Operation}",
-                        sanitizedMethod,
-                        sanitizedPath,
-                        wibbiConfigurationException.Operation);
-                    break;
-                default:
-                    logger.LogError(
-                        exception,
-                        "Unhandled exception on {Method} {Path}",
-                        sanitizedMethod,
-                        sanitizedPath);
-                    break;
-            }
+            RequestFailureLog.Write(context, failure);
         }
 
         var result = JsonSerializer.Serialize(new
@@ -1303,6 +1248,8 @@ static async Task AuditTokenValidationFailureAsync(AuthenticationFailedContext c
 
     try
     {
+        context.HttpContext.RequestServices.GetRequiredService<IOperationMonitor>()
+            .Record(OperationArea.Authentication, OperationSignal.TokenRejected);
         var auditService = context.HttpContext.RequestServices.GetRequiredService<IAuditService>();
         var ipAddress = context.HttpContext.Connection.RemoteIpAddress?.ToString();
         var reason = context.Exception?.GetType().Name ?? "Unknown";
@@ -1325,6 +1272,8 @@ static async Task ValidateLocalJwtSecurityStateAsync(TokenValidatedContext conte
             context.Principal!,
             context.HttpContext.RequestAborted))
     {
+        context.HttpContext.RequestServices.GetRequiredService<IOperationMonitor>()
+            .Record(OperationArea.Authentication, OperationSignal.TokenRejected);
         context.Fail("The local authentication state has been revoked or changed.");
     }
 }

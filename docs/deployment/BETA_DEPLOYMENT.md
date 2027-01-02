@@ -29,6 +29,7 @@ Enable these platform settings on both App Services:
 - App Service Health Check path: `/health/live`
 - Remote Debugging: disabled
 - Snapshot Debugger: disabled; remove any installed Snapshot Debugger site extension
+- Raw Web server logs, detailed error pages, failed-request tracing and application Blob logs: off on both sites. Keep platform metrics, health checks and Application Insights enabled.
 
 Enable this frontend-only setting:
 
@@ -47,6 +48,11 @@ Set these app settings on the frontend App Service:
 ASPNETCORE_ENVIRONMENT=Beta
 ReverseProxy__Clusters__apiCluster__Destinations__api__Address=https://api-ptdoc.bhdevsites.com/
 EntraExternalId__ClientSecret=<from secret store>
+APPLICATIONINSIGHTS_CONNECTION_STRING=<from the ptdoc-api-plan Application Insights component>
+ApplicationInsightsAgent_EXTENSION_VERSION=~2
+XDT_MicrosoftApplicationInsights_Mode=recommended
+XDT_MicrosoftApplicationInsights_PreemptSdk=1
+APPINSIGHTS_JAVASCRIPT_ENABLED=false
 ```
 
 `Deploy Beta` stamps `PTDOC_SOURCE_SHA` and `PTDOC_RELEASE_ID` on this app from
@@ -118,6 +124,9 @@ The workflow deploys directly to the live Beta apps, so configure these settings
 ## Seeded Beta Access
 
 When the API runs with `ASPNETCORE_ENVIRONMENT=Beta`, startup seeds a small, idempotent access fixture for manual beta validation. These accounts are not seeded in Production.
+
+The environment owner confirmed that `ptdoc-db-prod` on `ptdoc-sql-prod` is reserved for Beta. The API selects it through `ConnectionStrings__DefaultConnection`. The environment name does not select a database, and the deployment workflow leaves this setting in place. The separate `ptdoc-db-beta` database is not the active target. Do not repoint the API based on the suffix. Recheck the intended target before a restart because Beta startup seeding can update test records.
+
 Because Beta uses `Database__AutoMigrate=false`, apply database migrations out-of-band before starting or redeploying the API. If the database is unreachable or migrations are pending, the API logs a warning and skips Beta access seeding for that startup.
 Startup seeding is enabled only through `BetaAccess__AllowStartupSeed=true`, and is approved only while the Beta API App Service remains a controlled single-instance deployment. The seeder waits up to `BetaAccess__SeedLockTimeoutSeconds` for the SQL Server application lock. A `-1`, `-2`, or `-3` lock result is reported as `SkippedLockContention`; it is not a database failure. The single sanitized startup outcome is one of `Completed`, `AlreadyCurrent`, `SkippedLockContention`, `SkippedConfiguration`, `SkippedDatabase`, or `Failed` and includes duration plus the numeric lock result when available.
 The shared Beta seed PIN is not committed; configure it through the API App Service setting `BetaAccess__SeedPin` and rotate it from Azure when needed. The current Beta PIN is managed in Azure settings.
@@ -215,6 +224,126 @@ The workflow publishes:
 ```bash
 dotnet publish src/PTDoc.Web/PTDoc.Web.csproj -c Release -o ./publish/web
 dotnet publish src/PTDoc.Api/PTDoc.Api.csproj -c Release -o ./publish/api
+```
+
+## Diagnostic privacy
+
+Keep the Application Insights agent and its connection setting. Leave `APPINSIGHTS_SNAPSHOTFEATURE_VERSION`, `SnapshotDebugger_EXTENSION_VERSION`, `InstrumentationEngine_EXTENSION_VERSION` and `XDT_MicrosoftApplicationInsights_BaseExtensions` unset. Verify the collector's `IsEnabled` flag is false if it sends a configuration heartbeat. A heartbeat alone does not show a snapshot was taken.
+
+The linked Log Analytics workspace uses the `ptdoc-beta-telemetry-privacy` workspace transformation rule. It matches the Application Insights component's application ID against `ResourceGUID`. If the component or workspace changes, check that match and the workspace association again. Preserve other resources' transformations when updating the rule.
+
+- The rule removes dependency details (including SQL text), most raw request URLs, selected sensitive properties and exception messages and details. It masks GUIDs and launch tokens in operation names. Use the operation ID, normalized names, dependency type, status and duration for troubleshooting.
+- Transformation happens after Azure receives telemetry and only affects new records. Keep source logging restrictive. Previously collected records follow existing retention settings.
+- After configuration changes have propagated, run the following in the linked workspace. Select a time range entirely after rollout. Confirm there are SQL calls, no populated SQL detail fields, and operation IDs and durations remain available. Check request counts and trace linkage too. Do not export raw telemetry to troubleshoot this check.
+
+```kusto
+AppDependencies
+| where _ResourceId endswith "/resourceGroups/PTDoc-prod/providers/microsoft.insights/components/ptdoc-api-plan"
+| where DependencyType startswith "SQL"
+| summarize Calls=count(), WithDetails=countif(isnotempty(Data)),
+            WithTrace=countif(isnotempty(OperationId)), WithTiming=countif(isnotnull(DurationMs))
+        by bin(TimeGenerated, 5m)
+| order by TimeGenerated desc
+```
+
+## Verify Web to SQL tracing
+
+The Beta Web and API services send server telemetry to the `ptdoc-api-plan` Application Insights component. On the Windows Web App Service, keep the existing connection string and the [ASP.NET Core agent settings](https://learn.microsoft.com/en-us/azure/app-service/monitor-app-service?tabs=windows) listed above. The JavaScript setting keeps browser instrumentation off. Changing Web app settings can interrupt active Blazor sessions.
+
+Send one anonymous, read-only request through Web. The clinic list passes through the reverse proxy and runs a SQL read. This check discards the response body.
+
+```bash
+trace_id=$(openssl rand -hex 16)
+parent_id=$(openssl rand -hex 8)
+curl --silent --show-error --max-time 30 --output /dev/null \
+  --write-out "HTTP %{http_code}  trace $trace_id\n" \
+  --header "traceparent: 00-$trace_id-$parent_id-01" \
+  --header "Cache-Control: no-cache" \
+  https://ptdoc.bhdevsites.com/api/v1/auth/clinics
+```
+
+Expect HTTP 200. In the linked Log Analytics workspace, select a time range covering the request and replace `<trace-id>` with the printed value. Allow time for ingestion. This query checks each parent ID within the same operation.
+
+```kusto
+let traceId = "<trace-id>";
+let spans = materialize(
+    union AppRequests, AppDependencies
+    | where _ResourceId endswith "/resourceGroups/PTDoc-prod/providers/microsoft.insights/components/ptdoc-api-plan"
+    | where OperationId == traceId
+    | extend Service = case(AppRoleName startswith "ptdoc-web-prod", "Web",
+                            AppRoleName startswith "ptdoc-api-plan", "API", "Other")
+    | project Service, Type, Id, ParentId, DependencyType, Success, ResultCode, DurationMs, Target,
+              HasDetails = isnotempty(Data), HasQuery = Url contains "?"
+);
+spans
+| where Service == "Web" and Type == "AppRequests" and Success and ResultCode == "200"
+| project WebId = Id, WebMs = DurationMs, WebQuery = HasQuery
+| join kind=inner (spans | where Service == "Web" and DependencyType == "HTTP" and Success
+    | project WebId = ParentId, HttpId = Id, HttpDetails = HasDetails) on WebId
+| join kind=inner (spans | where Service == "API" and Type == "AppRequests" and Success and ResultCode == "200"
+    | project HttpId = ParentId, ApiId = Id, ApiMs = DurationMs, ApiQuery = HasQuery) on HttpId
+| join kind=inner (spans | where Service == "API" and DependencyType startswith "SQL"
+    | project ApiId = ParentId, Success, HasDetails, Target) on ApiId
+| summarize SqlCalls = count(), SqlSucceeded = countif(Success),
+            BetaDb = countif(Target contains "ptdoc-sql-prod" and Target contains "ptdoc-db-prod"),
+            WithDetails = countif(HasDetails or HttpDetails or WebQuery or ApiQuery)
+    by WebMs, ApiMs
+```
+
+Expect at least one SQL call. Both `SqlSucceeded` and `BetaDb` should equal `SqlCalls`. Check that `WithDetails` is zero. It flags populated dependency data or a query string in either request URL.
+
+If no row appears after ingestion, filter `AppRequests` and `AppDependencies` by that operation ID and compare the Web request, Web HTTP dependency, API request and API SQL dependency in order. Check the missing service's agent settings and destination before changing collection or privacy controls.
+
+## Beta alerts and troubleshooting dashboard
+
+In Azure Portal, open the shared dashboard **PTDoc Beta | Troubleshooting** in `PTDoc-prod`. Its resource name is `ptdoc-beta-troubleshooting`. The charts use App Service, hosting plan and Azure SQL metrics plus the linked Log Analytics workspace. The log tiles filter to the PTDoc Application Insights component. They show aggregates and diagnostic trace IDs without request URLs, SQL statements or exception messages.
+
+In **Monitor → Alerts → Alert rules**, filter by the `PTDoc-prod` rule resource group and `ptdoc-beta-` resource names. All ten rules use the existing `azureapp-auto` mobile push action group. Check its recipients before testing or changing the group because Azure Service Health also uses it.
+
+| Rule suffix | Trigger | First check |
+| --- | --- | --- |
+| `web-http-5xx`, `api-http-5xx` | At least one platform HTTP 5xx in five minutes | Compare platform errors and application failures. A platform failure can occur before a trace starts. |
+| `web-unhealthy`, `api-unhealthy` | Average App Service health below 80% over five minutes | Check the affected site's `/health/live`, then Resource Health. |
+| `api-slow` | API p95 above 2,000 ms with at least five recorded samples in five minutes | Compare API and SQL latency, then plan CPU and memory. |
+| `sql-failures` | A failed SQL dependency or database connection warning in five minutes | Check recent failures and trace IDs. Retries can succeed and a warning can describe the same incident as a failed dependency. |
+| `sql-connection-failed` | At least one Azure SQL system connection failure in five minutes | Check `ptdoc-db-prod` metrics and Resource Health. |
+| `resource-health` | A Resource Health event on Web, API or the Beta database | Check the event status and timeline, including recovery updates. |
+| `service-stopped` | A successful stop operation on either App Service | Check the Activity Log for planned maintenance. |
+| `application-signals` | A worker, sync, authentication, Blazor or AI condition listed below | Find the alert's `Area` in the application monitoring section of the dashboard. |
+
+Metric rules evaluate every minute. The three log rules evaluate every five minutes. The API chart shows the 500 ms goal from [CI](../CI.md#alerting-future). The higher Beta alert threshold reflects the observed workload. The percentile uses sampling weights and excludes health checks, Blazor connections and 4xx responses. The chart also shows low-volume intervals that cannot trigger the rule.
+
+For an incident, set the dashboard to the UTC interval around the alert. Use the trace ID from the failures table in Application Insights, or [check the full request path](#verify-web-to-sql-tracing). Check for missing telemetry if a chart is empty. The existing liveness checks cover app instances. They do not test public DNS, TLS, Cloudflare or database readiness. No paid external URL probes are configured.
+
+### Application monitoring
+
+The application rule groups notifications by area. It checks the last ten minutes every five minutes. Counts represent observations. One incident may produce an HTTP error, a provider failure and an application event. Sampling can reduce counts. Never add the layers together to estimate affected users.
+
+| Dashboard panel | What triggers a notification |
+| --- | --- |
+| Background workers | A failed or schema-blocked pass, an audit failure, a dead letter, three retries for one worker, or a late heartbeat. Check the delivery outcome before manually retrying anything. |
+| Sync | A server or transport failure, client item error, dead letter, or three retry or status-unavailable observations of the same kind. Conflicts and recovered items are shown separately. HTTP 200 can still contain failed items. |
+| Blazor | Ten disconnects, three transport errors, or a server error. A reconnect requires a previous disconnect on the same circuit. Closing a tab can also end a circuit. |
+| Authentication | Ten observations of one rejection type (login or refresh HTTP 401, session rejection, or token rejection), a lockout, or an authentication service or external sign-in failure. An MFA challenge or pending approval alone does not trigger a failure alert. |
+| AI | Generation or provider failures, missing configuration, invalid responses, timeouts or provider throttling. A disabled feature is not a provider failure. |
+
+The HTTP panels also flag a 5xx or three 429 responses in one area. Use the existing Application Insights agent. Beta allows Information for the dedicated `PTDoc.Infrastructure.Observability.OperationMonitor` category. Keep messages in the form `PTDocOps <area> <signal> <count>`. Only enum values and positive integers are permitted. Preserve the Azure query allowlists when adding new codes. Do not send exception text, identifiers, prompts, generated text or credentials.
+
+**Heartbeat timing.** Completed passes report at most once every five minutes per worker per process. A heartbeat confirms the pass ran, even when individual items failed. The rule checks the previous 48 hours for the most recent heartbeat or disabled signal. It flags gaps over 20 minutes for sync retry, appointment communication and the integration outbox, two hours for session cleanup and 36 hours for retention cleanup. Review these thresholds when changing the schedule. A disabled worker, a worker that has never reported or a gap beyond the lookback produces no stale alert. A cleared alert alone does not prove recovery.
+
+**Deployment check.** Until API and Web containing the new instrumentation are deployed, the dashboard can only show existing HTTP, dependency and matching log signals. After `Deploy Beta`, verify both release stamps. Select 48 hours on the dashboard. Check each enabled worker after its next scheduled run and verify a disconnect and reconnect using a test browser session. Use the following aggregate check in the linked workspace. Limit the time picker to after deployment. Investigate missing events before relying on the alert. Do not trigger a lockout, interrupt a job or generate clinical content to test a rule.
+
+```kusto
+AppTraces
+| where _ResourceId endswith "/resourceGroups/PTDoc-prod/providers/microsoft.insights/components/ptdoc-api-plan"
+| where AppRoleName startswith "ptdoc-api-plan" or AppRoleName startswith "ptdoc-web-prod"
+| where Message startswith_cs "PTDocOps "
+| parse Message with "PTDocOps " Area:string " " Signal:string " " Units:long
+| where Area in ("SyncRetry", "SessionCleanup", "IntegrationOutbox", "AppointmentCommunication",
+                 "CommunicationRetention", "Sync", "Authentication", "Blazor", "AI")
+| where Units > 0 and Signal matches regex @"^[A-Za-z]{1,32}$"
+| summarize Reports=count(), LatestUTC=max(TimeGenerated) by Area
+| order by Area asc
 ```
 
 ## Smoke Checklist

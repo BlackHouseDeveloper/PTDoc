@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using PTDoc.Application.Observability;
 using PTDoc.Application.Compliance;
 using PTDoc.Application.Services;
 using PTDoc.Application.Sync;
@@ -286,7 +287,8 @@ public class SyncConflictResolutionTests
     public async Task PushAsync_MarksValidationFailures_AsDeadLetter()
     {
         var context = CreateInMemoryContext();
-        var syncEngine = new SyncEngine(context, NullLogger<SyncEngine>.Instance);
+        var monitor = new Mock<IOperationMonitor>();
+        var syncEngine = new SyncEngine(context, NullLogger<SyncEngine>.Instance, monitor: monitor.Object);
 
         var failedItem = new SyncQueueItem
         {
@@ -305,6 +307,7 @@ public class SyncConflictResolutionTests
 
         var item = await context.SyncQueueItems.FindAsync(failedItem.Id);
         Assert.NotNull(item);
+        monitor.Verify(m => m.Record(OperationArea.Sync, OperationSignal.DeadLetter, 1), Times.Once);
         Assert.Equal(1, result.DeadLetterCount);
         Assert.Equal(SyncQueueStatus.DeadLetter, item.Status);
         Assert.Equal(SyncFailureType.ValidationError, item.FailureType);

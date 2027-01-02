@@ -60,31 +60,27 @@ public sealed class AzureEmailSender : IEmailSender
             catch (RequestFailedException ex) when (IsTransient(ex.Status) && attempt < MaxAttempts)
             {
                 _logger.LogWarning(
-                    ex,
-                    "Transient ACS email delivery failure. Status={Status} ErrorCode={ErrorCode} Attempt={Attempt}",
+                    "Transient ACS email delivery failure. Status={Status} Attempt={Attempt}",
                     ex.Status,
-                    ex.ErrorCode,
                     attempt);
                 await DelayForRetryAsync(attempt, cancellationToken);
             }
             catch (RequestFailedException ex)
             {
                 _logger.LogWarning(
-                    ex,
-                    "ACS email delivery failed. Status={Status} ErrorCode={ErrorCode}",
-                    ex.Status,
-                    ex.ErrorCode);
+                    "ACS email delivery failed. Status={Status}",
+                    ex.Status);
 
                 return Failed(message.Purpose, ex.ErrorCode ?? $"Http{ex.Status}", attempt - 1);
             }
             catch (Exception ex) when (attempt < MaxAttempts)
             {
-                _logger.LogWarning(ex, "Unexpected email delivery failure. Attempt={Attempt}", attempt);
+                _logger.LogWarning("Unexpected email delivery failure. Attempt={Attempt} ExceptionType={ExceptionType}", attempt, ex.GetType().Name);
                 await DelayForRetryAsync(attempt, cancellationToken);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Email delivery failed.");
+                _logger.LogWarning("Email delivery failed. ExceptionType={ExceptionType}", ex.GetType().Name);
                 return Failed(message.Purpose, "EmailDeliveryFailed", attempt - 1);
             }
         }

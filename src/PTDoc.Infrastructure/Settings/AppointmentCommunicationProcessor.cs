@@ -6,6 +6,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PTDoc.Application.Observability;
 using PTDoc.Application.Communication;
 using PTDoc.Application.Identity;
 using PTDoc.Application.Intake;
@@ -21,7 +22,8 @@ public sealed class AppointmentCommunicationProcessor(
     ICommunicationService communicationService,
     IIntakeCommunicationWorkflow intakeWorkflow,
     TimeProvider timeProvider,
-    ILogger<AppointmentCommunicationProcessor> logger) : IAppointmentCommunicationProcessor
+    ILogger<AppointmentCommunicationProcessor> logger,
+    IOperationMonitor? monitor = null) : IAppointmentCommunicationProcessor
 {
     private const int BatchSize = 100;
     private const int CandidateBatchSize = 500;
@@ -185,7 +187,7 @@ public sealed class AppointmentCommunicationProcessor(
         try { await context.SaveChangesAsync(cancellationToken); }
         catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
         {
-            logger.LogInformation(exception, "Duplicate appointment communication candidates were suppressed by idempotency keys.");
+            logger.LogInformation("Duplicate appointment communication candidates were suppressed by idempotency keys.");
             context.ChangeTracker.Clear();
         }
     }
@@ -329,9 +331,10 @@ public sealed class AppointmentCommunicationProcessor(
         }
         catch (DeliveryAcceptedAuditException exception)
         {
-            logger.LogError(exception,
-                "Appointment communication was accepted by the provider but audit persistence failed. DispatchId={DispatchId} AppointmentId={AppointmentId} ClinicId={ClinicId} Purpose={Purpose} Channel={Channel}",
-                dispatch.Id, dispatch.AppointmentId, dispatch.ClinicId, dispatch.Purpose, dispatch.Channel);
+            monitor?.Record(OperationArea.AppointmentCommunication, OperationSignal.AuditFailed);
+            logger.LogError(
+                "Appointment communication was accepted by the provider but audit persistence failed. Purpose={Purpose} Channel={Channel} ExceptionType={ExceptionType}",
+                dispatch.Purpose, dispatch.Channel, exception.GetType().Name);
             dispatch.Status = ReminderDispatchStatus.Sent;
             dispatch.CompletedAtUtc = now;
             dispatch.LastStatusCode = exception.DeliveryResult.ErrorCode
@@ -339,9 +342,9 @@ public sealed class AppointmentCommunicationProcessor(
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception,
-                "Appointment communication failed. DispatchId={DispatchId} AppointmentId={AppointmentId} ClinicId={ClinicId} Purpose={Purpose} Channel={Channel}",
-                dispatch.Id, dispatch.AppointmentId, dispatch.ClinicId, dispatch.Purpose, dispatch.Channel);
+            logger.LogWarning(
+                "Appointment communication failed. Purpose={Purpose} Channel={Channel} ExceptionType={ExceptionType}",
+                dispatch.Purpose, dispatch.Channel, exception.GetType().Name);
             var maximumAttempts = dispatch.Purpose == ReminderDispatchPurpose.AutoCheckIn
                 ? await GetAutoMaxAttemptsAsync(dispatch.ClinicId, cancellationToken)
                 : 5;
@@ -350,6 +353,12 @@ public sealed class AppointmentCommunicationProcessor(
 
         dispatch.UpdatedAtUtc = now;
         await context.SaveChangesAsync(cancellationToken);
+        if (dispatch.Status is ReminderDispatchStatus.DeadLetter or ReminderDispatchStatus.RetryScheduled)
+        {
+            monitor?.Record(OperationArea.AppointmentCommunication, dispatch.Status == ReminderDispatchStatus.DeadLetter
+                ? OperationSignal.DeadLetter
+                : OperationSignal.Retry);
+        }
     }
 
     private async Task<DeliveryOutcome> SendReminderAsync(
@@ -558,7 +567,11 @@ public sealed class AppointmentCommunicationProcessor(
             item.LastStatusCode = "delivery_outcome_unknown";
             item.UpdatedAtUtc = now;
         }
-        if (stale.Count > 0) await context.SaveChangesAsync(cancellationToken);
+        if (stale.Count > 0)
+        {
+            await context.SaveChangesAsync(cancellationToken);
+            monitor?.Record(OperationArea.AppointmentCommunication, OperationSignal.DeadLetter, stale.Count);
+        }
     }
 
     private async Task CancelObsoleteAsync(DateTime now, CancellationToken cancellationToken)

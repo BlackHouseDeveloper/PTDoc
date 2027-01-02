@@ -1,4 +1,5 @@
 using System.Globalization;
+using PTDoc.Application.Observability;
 using PTDoc.Infrastructure.Identity;
 using System.Security.Cryptography;
 using System.Text;
@@ -38,6 +39,7 @@ public sealed class IntegrationOperationsService : IIntegrationOperationsService
     private readonly IntegrationFeatureOptions _features;
     private readonly WibbiHepOptions _wibbiOptions;
     private readonly ILogger<IntegrationOperationsService> _logger;
+    private readonly IOperationMonitor? _monitor;
     private readonly string _workerId = $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}";
 
     public IntegrationOperationsService(
@@ -53,7 +55,8 @@ public sealed class IntegrationOperationsService : IIntegrationOperationsService
         IUserNotificationWriter notificationWriter,
         IOptions<IntegrationFeatureOptions> featureOptions,
         IOptions<WibbiHepOptions> wibbiOptions,
-        ILogger<IntegrationOperationsService> logger)
+        ILogger<IntegrationOperationsService> logger,
+        IOperationMonitor? monitor = null)
     {
         _db = db;
         _tenantContext = tenantContext;
@@ -68,6 +71,7 @@ public sealed class IntegrationOperationsService : IIntegrationOperationsService
         _features = featureOptions.Value;
         _wibbiOptions = wibbiOptions.Value;
         _logger = logger;
+        _monitor = monitor;
     }
 
     public async Task QueuePatientSynchronizationAsync(
@@ -1004,13 +1008,11 @@ public sealed class IntegrationOperationsService : IIntegrationOperationsService
                     item.NextAttemptAtUtc = DateTime.UtcNow.Add(GetRetryDelay(exception, item.AttemptCount));
                 }
                 await _db.SaveChangesAsync(cancellationToken);
-                _logger.LogWarning(
-                    exception,
-                    "Integration job {JobId} failed. JobType={JobType} Attempt={AttemptCount} FailureCode={FailureCode}",
-                    item.Id,
-                    item.JobType,
-                    item.AttemptCount,
-                    item.LastErrorCode);
+                _monitor?.Record(OperationArea.IntegrationOutbox, item.Status == IntegrationOutboxStatus.DeadLetter
+                    ? OperationSignal.DeadLetter
+                    : OperationSignal.Retry);
+                _logger.LogWarning("Integration job failed. Attempt={AttemptCount} ExceptionType={ExceptionType}",
+                    item.AttemptCount, exception.GetType().Name);
             }
         }
         return processed;

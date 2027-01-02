@@ -1,3 +1,5 @@
+using PTDoc.Application.Observability;
+using PTDoc.Infrastructure.Observability;
 using PTDoc.Application.Auth;
 using PTDoc.Application.Configurations.Header;
 using PTDoc.Application.Identity;
@@ -38,6 +40,7 @@ var entraExternalIdOptions = builder.Configuration.GetSection(EntraExternalIdOpt
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
+builder.Services.AddSingleton<IOperationMonitor, OperationMonitor>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<WebSessionActivityStore>();
 builder.Services.AddScoped<IUserService, WebUserService>();
@@ -191,6 +194,8 @@ if (entraExternalIdOptions.Enabled)
             },
             OnRemoteFailure = context =>
             {
+                context.HttpContext.RequestServices.GetRequiredService<IOperationMonitor>()
+                    .Record(OperationArea.Authentication, OperationSignal.ExternalFailed);
                 context.HandleResponse();
                 context.Response.Redirect("/login?error=1");
                 return Task.CompletedTask;
@@ -454,7 +459,12 @@ app.MapPost("/auth/login", async (HttpContext httpContext, IHttpClientFactory ht
     }
     catch (HttpRequestException ex)
     {
-        logger.LogError(ex, "Web login failed because PTDocAuthApi is unreachable.");
+        if (!httpContext.RequestAborted.IsCancellationRequested)
+        {
+            httpContext.RequestServices.GetRequiredService<IOperationMonitor>()
+                .Record(OperationArea.Authentication, OperationSignal.TransportFailed);
+        }
+        logger.LogError("Web login failed because PTDocAuthApi is unreachable. ExceptionType={ExceptionType}", ex.GetType().Name);
         return Results.Redirect(LoginFailureRedirect("auth_unavailable=1"));
     }
 

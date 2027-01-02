@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PTDoc.Application.Observability;
 using PTDoc.Application.BackgroundJobs;
 using PTDoc.Application.Identity;
 using PTDoc.Infrastructure.Data;
@@ -18,16 +19,19 @@ public sealed class SessionCleanupBackgroundService : BackgroundService, IBackgr
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SessionCleanupBackgroundService> _logger;
+    private readonly IOperationMonitor? _monitor;
     private readonly SessionCleanupOptions _options;
     private bool _schemaNotReadyLogged;
 
     public SessionCleanupBackgroundService(
         IServiceScopeFactory scopeFactory,
         ILogger<SessionCleanupBackgroundService> logger,
-        IOptions<SessionCleanupOptions> options)
+        IOptions<SessionCleanupOptions> options,
+        IOperationMonitor? monitor = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _monitor = monitor;
         _options = options.Value;
     }
 
@@ -43,7 +47,7 @@ public sealed class SessionCleanupBackgroundService : BackgroundService, IBackgr
             {
                 await ExecuteJobAsync(stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 // Normal shutdown — do not log as error
                 break;
@@ -51,7 +55,8 @@ public sealed class SessionCleanupBackgroundService : BackgroundService, IBackgr
             catch (Exception ex)
             {
                 // Log and continue — a single cycle failure must not kill the service
-                _logger.LogError(ex, "SessionCleanupBackgroundService encountered an unhandled error during execution");
+                _monitor?.Record(OperationArea.SessionCleanup, OperationSignal.Failed);
+                _logger.LogError("SessionCleanupBackgroundService cycle failed. ExceptionType={ExceptionType}", ex.GetType().Name);
             }
 
             try
@@ -78,6 +83,7 @@ public sealed class SessionCleanupBackgroundService : BackgroundService, IBackgr
         var schemaStatus = await BackgroundJobDatabaseGuard.GetSchemaStatusAsync(context, cancellationToken);
         if (!schemaStatus.IsReady)
         {
+            _monitor?.Record(OperationArea.SessionCleanup, OperationSignal.Blocked);
             LogSchemaNotReady(schemaStatus);
             return;
         }
@@ -94,6 +100,7 @@ public sealed class SessionCleanupBackgroundService : BackgroundService, IBackgr
         _logger.LogDebug("SessionCleanupBackgroundService: running expired session cleanup");
 
         await authService.CleanupExpiredSessionsAsync(cancellationToken);
+        _monitor?.Record(OperationArea.SessionCleanup, OperationSignal.Heartbeat);
     }
 
     private void LogSchemaNotReady(DatabaseSchemaStatus schemaStatus)

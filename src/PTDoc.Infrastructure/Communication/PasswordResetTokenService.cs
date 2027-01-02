@@ -220,7 +220,7 @@ public sealed class PasswordResetTokenService : IPasswordResetTokenService
         }
         catch (Exception ex) when (IsExpectedResetTokenStorageException(ex))
         {
-            _logger?.LogWarning(ex, "Password reset completion failed safe because reset-token storage was unavailable or malformed.");
+            _logger?.LogWarning("Password reset completion failed safe because reset-token storage was unavailable or malformed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return Failure(PasswordResetCompletionStatus.InvalidToken, "The reset link is invalid or expired.");
         }
     }
@@ -267,7 +267,7 @@ public sealed class PasswordResetTokenService : IPasswordResetTokenService
         }
         catch (Exception ex) when (IsExpectedResetTokenStorageException(ex))
         {
-            _logger?.LogWarning(ex, "Password reset token validation failed safe because reset-token storage was unavailable or malformed.");
+            _logger?.LogWarning("Password reset token validation failed safe because reset-token storage was unavailable or malformed. ExceptionType={ExceptionType}", ex.GetType().Name);
             return new PasswordResetTokenValidationResult { IsValid = false };
         }
     }

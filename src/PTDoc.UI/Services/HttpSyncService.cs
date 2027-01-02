@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 
+using PTDoc.Application.Observability;
 using PTDoc.Application.Services;
 
 namespace PTDoc.UI.Services;
@@ -8,7 +9,7 @@ namespace PTDoc.UI.Services;
 /// <summary>
 /// Web-only sync service backed by the existing synchronization API.
 /// </summary>
-public sealed class HttpSyncService(HttpClient httpClient) : ISyncService
+public sealed class HttpSyncService(HttpClient httpClient, IOperationMonitor? monitor = null) : ISyncService
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -62,6 +63,7 @@ public sealed class HttpSyncService(HttpClient httpClient) : ISyncService
         }
         catch (Exception ex)
         {
+            monitor?.Record(OperationArea.Sync, OperationSignal.TransportFailed);
             LastErrorMessage = GetUserFacingExceptionMessage(ex);
             return false;
         }
@@ -117,6 +119,7 @@ public sealed class HttpSyncService(HttpClient httpClient) : ISyncService
         }
         catch
         {
+            monitor?.Record(OperationArea.Sync, OperationSignal.StatusUnavailable);
             // Preserve last known state; sync status is informational.
         }
         finally

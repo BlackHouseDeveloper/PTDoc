@@ -882,10 +882,8 @@ public static class NoteEndpoints
             httpContext.RequestServices.GetRequiredService<ILoggerFactory>()
                 .CreateLogger("PTDoc.Api.Diagnostics")
                 .LogWarning(
-                    "Consumed AI diagnostics fault {Mode} for note {NoteId} targeting user {TargetUserId}. CorrelationId {CorrelationId}",
+                    "Consumed AI diagnostics fault {Mode}. CorrelationId={CorrelationId}",
                     consumedFault!.Mode,
-                    consumedFault.NoteId,
-                    consumedFault.TargetUserId,
                     httpContext.TraceIdentifier);
 
             return Results.Json(new

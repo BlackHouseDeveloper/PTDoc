@@ -145,7 +145,7 @@ public class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error during authentication.");
+            _logger.LogError("Error during authentication. ExceptionType={ExceptionType}", ex.GetType().Name);
             throw;
         }
     }

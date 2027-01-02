@@ -48,9 +48,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         // Safety: reject generation on signed notes
         if (request.IsNoteSigned)
         {
-            _logger.LogWarning(
-                "Assessment generation rejected: note {NoteId} is already signed",
-                request.NoteId);
+            _logger.LogWarning("Assessment generation rejected because the note is already signed.");
 
             return new AssessmentGenerationResult
             {
@@ -74,9 +72,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
             };
         }
 
-        _logger.LogInformation(
-            "Assessment generation attempt for note {NoteId}, template v1",
-            request.NoteId);
+        _logger.LogInformation("Assessment generation attempt, template v1");
 
         try
         {
@@ -111,7 +107,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Assessment generation failed for note {NoteId}", request.NoteId);
+            _logger.LogError("Assessment generation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return new AssessmentGenerationResult
             {
@@ -134,9 +130,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         // Safety: reject generation on signed notes
         if (request.IsNoteSigned)
         {
-            _logger.LogWarning(
-                "Plan generation rejected: note {NoteId} is already signed",
-                request.NoteId);
+            _logger.LogWarning("Plan generation rejected because the note is already signed.");
 
             return new PlanGenerationResult
             {
@@ -160,9 +154,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
             };
         }
 
-        _logger.LogInformation(
-            "Plan generation attempt for note {NoteId}, template v1",
-            request.NoteId);
+        _logger.LogInformation("Plan generation attempt, template v1");
 
         try
         {
@@ -195,7 +187,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Plan generation failed for note {NoteId}", request.NoteId);
+            _logger.LogError("Plan generation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return new PlanGenerationResult
             {
@@ -218,9 +210,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         // Safety: reject generation on signed notes
         if (request.IsNoteSigned)
         {
-            _logger.LogWarning(
-                "Prognosis generation rejected: note {NoteId} is already signed",
-                request.NoteId);
+            _logger.LogWarning("Prognosis generation rejected because the note is already signed.");
 
             return new PrognosisGenerationResult
             {
@@ -244,9 +234,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
             };
         }
 
-        _logger.LogInformation(
-            "Prognosis generation attempt for note {NoteId}",
-            request.NoteId);
+        _logger.LogInformation("Prognosis generation attempt");
 
         try
         {
@@ -285,7 +273,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Prognosis generation failed for note {NoteId}", request.NoteId);
+            _logger.LogError("Prognosis generation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return new PrognosisGenerationResult
             {
@@ -308,9 +296,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         // Safety: reject generation on signed notes
         if (request.IsNoteSigned)
         {
-            _logger.LogWarning(
-                "Goal generation rejected: note {NoteId} is already signed",
-                request.NoteId);
+            _logger.LogWarning("Goal generation rejected because the note is already signed.");
 
             return new GoalGenerationResult
             {
@@ -322,9 +308,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
             };
         }
 
-        _logger.LogInformation(
-            "Goal narratives generation attempt for note {NoteId}, template v1",
-            request.NoteId);
+        _logger.LogInformation("Goal narratives generation attempt, template v1");
 
         try
         {
@@ -369,7 +353,7 @@ public sealed class ClinicalGenerationService : IAiClinicalGenerationService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Goal generation failed for note {NoteId}", request.NoteId);
+            _logger.LogError("Goal generation failed. ExceptionType={ExceptionType}", ex.GetType().Name);
 
             return new GoalGenerationResult
             {
