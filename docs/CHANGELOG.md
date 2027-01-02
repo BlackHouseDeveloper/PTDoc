@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security - Beta diagnostic privacy
 
-- API failures log route templates, status, exception type and a support ID. Authentication, intake, AI, PDF and communication failure logs omit raw exceptions and sensitive request or provider details. Clinical audit records are unchanged.
+- API failures log a fixed HTTP method label, route template, status, exception type and a support ID. Unrecognized methods appear as `OTHER`. Authentication, intake, AI, PDF and communication failure logs omit raw exceptions and sensitive request or provider details. Clinical audit records are unchanged.
+- Suppressed EF Core update and query logs that can include database exception details. The API applies these filters to both Application Insights and general logging.
 - Disabled Snapshot Debugger and raw App Service logs in hosted Beta. The PTDoc Azure Monitor rule removes SQL text and sensitive URL and exception details from new records while retaining timings and operation IDs.
 - Documented the confirmed Beta database target and [telemetry verification steps](deployment/BETA_DEPLOYMENT.md#diagnostic-privacy). No database switch or migration was made.
 

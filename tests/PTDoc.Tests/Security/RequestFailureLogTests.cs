@@ -16,7 +16,7 @@ public sealed class RequestFailureLogTests
     [Theory]
     [InlineData("Beta")]
     [InlineData("Production")]
-    public void ApiLogFilters_SuppressCommandsAndDuplicateExceptions_KeepSafeWarnings(string environment)
+    public void ApiLogFilters_SuppressDatabaseAndDuplicateExceptions_KeepSafeWarnings(string environment)
     {
         var directory = Path.Combine(ConfigurationValidationTests.FindRepoRoot(), "src", "PTDoc.Api");
         var configuration = new ConfigurationBuilder()
@@ -24,29 +24,40 @@ public sealed class RequestFailureLogTests
             .AddJsonFile(Path.Combine(directory, $"appsettings.{environment}.json"))
             .Build();
         var sink = new RecordingProvider();
+        var insights = new InsightsRecordingProvider();
         using var factory = LoggerFactory.Create(builder => builder
+            // A provider-specific default takes precedence over general category rules.
+            .AddFilter<InsightsRecordingProvider>(null, LogLevel.Warning)
             .AddConfiguration(configuration.GetSection("Logging"))
-            .AddProvider(sink));
+            .AddProvider(sink)
+            .AddProvider(insights));
 
         factory.CreateLogger("Microsoft.EntityFrameworkCore.Database.Command").LogError("private-sql");
+        factory.CreateLogger("Microsoft.EntityFrameworkCore.Update")
+            .LogError(new Exception("private-write"), "SaveChangesFailed");
+        factory.CreateLogger("Microsoft.EntityFrameworkCore.Query")
+            .LogError(new Exception("private-read"), "QueryIterationFailed");
         factory.CreateLogger("Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware")
             .LogError(new Exception("private-exception"), "raw failure");
         factory.CreateLogger("System.Net.Http.HttpClient.External.LogicalHandler").LogInformation("private-url");
         factory.CreateLogger("PTDoc.Api.AnonymousRequestBody").LogWarning("safe warning");
 
         Assert.Equal("safe warning", Assert.Single(sink.Entries).Message);
+        Assert.Equal("safe warning", Assert.Single(insights.Entries).Message);
     }
 
     [Theory]
-    [InlineData(true, 500, LogLevel.Error, "GET", "/hep/launch/{launchToken}")]
-    [InlineData(false, 400, LogLevel.Warning, "OTHER", "unmatched")]
+    [InlineData(true, 500, LogLevel.Error, "GET", "GET", "/hep/launch/{launchToken}")]
+    [InlineData(true, 500, LogLevel.Error, "POST", "POST", "/hep/launch/{launchToken}")]
+    [InlineData(true, 500, LogLevel.Error, "GET\r\nprivate-method", "OTHER", "/hep/launch/{launchToken}")]
+    [InlineData(false, 400, LogLevel.Warning, "private-method", "OTHER", "unmatched")]
     public void Failure_UsesOnlyServerRouteAndSafeDiagnostics(
-        bool matched, int status, LogLevel level, string method, string route)
+        bool matched, int status, LogLevel level, string requestMethod, string method, string route)
     {
         var sink = new RecordingProvider();
         using var services = new ServiceCollection().AddLogging(builder => builder.AddProvider(sink)).BuildServiceProvider();
         var context = CreateContext(services);
-        context.Request.Method = matched ? "GET" : "private-method";
+        context.Request.Method = requestMethod;
         context.Response.StatusCode = status;
         var failure = new ExceptionHandlerFeature
         {
@@ -100,7 +111,10 @@ public sealed class RequestFailureLogTests
         return context;
     }
 
-    private sealed class RecordingProvider : ILoggerProvider, ILogger
+    [ProviderAlias("ApplicationInsights")]
+    private sealed class InsightsRecordingProvider : RecordingProvider { }
+
+    private class RecordingProvider : ILoggerProvider, ILogger
     {
         public List<(LogLevel Level, string Message, Exception? Error)> Entries { get; } = [];
 
